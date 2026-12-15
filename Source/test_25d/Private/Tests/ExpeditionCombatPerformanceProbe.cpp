@@ -59,7 +59,7 @@ namespace
         double InitialEnemyHealth = 0;
     };
 
-    TUniquePtr<FCombatTrace> Trace;
+    TUniquePtr<FCombatTrace> CombatPerformanceTrace;
 
     /** 只放行本次隔离局的监听房主，保留真实客户端与权威端的分工。 */
     ADungeonRunDirector* GetAuthorityRun(const APlayerController& Host)
@@ -202,7 +202,7 @@ bool FExpeditionCombatPerformanceProbe::PrepareParty(APlayerController& Host, FS
         Error = TEXT("The test requires one Mage and one Stander");
         return false;
     }
-    Trace = MoveTemp(Next);
+    CombatPerformanceTrace = MoveTemp(Next);
     return true;
 }
 
@@ -213,7 +213,7 @@ bool FExpeditionCombatPerformanceProbe::ArmWave(APlayerController& Host, const F
     const bool bPeak = Scene == TEXT("peak");
     const bool bStress = Scene == TEXT("mass200");
     const bool bRoute = Scene == TEXT("route");
-    if (!Director || !Trace || Trace->World.Get() != Host.GetWorld() || !Trace->Scene.IsEmpty() ||
+    if (!Director || !CombatPerformanceTrace || CombatPerformanceTrace->World.Get() != Host.GetWorld() || !CombatPerformanceTrace->Scene.IsEmpty() ||
         (!bPeak && !bStress && !bRoute && Scene != TEXT("normal")))
     {
         Error = TEXT("The named combat sample must belong to the prepared authority world");
@@ -239,7 +239,7 @@ bool FExpeditionCombatPerformanceProbe::ArmWave(APlayerController& Host, const F
         return true;
     }
     // 进入战斗时的正式安全点已经提交，临时活力与智力只用于当前工作副本。
-    if (!SetPartyEndurance(*Trace->Mage) || !SetPartyEndurance(*Trace->Stander))
+    if (!SetPartyEndurance(*CombatPerformanceTrace->Mage) || !SetPartyEndurance(*CombatPerformanceTrace->Stander))
     {
         Error = TEXT("The active professions did not receive the expected test health and mana reserves");
         return false;
@@ -277,16 +277,16 @@ bool FExpeditionCombatPerformanceProbe::ArmWave(APlayerController& Host, const F
         Fragment.Health = SampleHealth;
         Fragment.MaxHealth = SampleHealth;
     }
-    Trace->InitialEnemyHealth = bRoute ? StartHealth : double(Director->ActorTargets.Num() + Snapshots.Num()) * SampleHealth;
-    Trace->Scene = Scene;
-    Trace->Room = Room.RoomId;
-    Trace->Wave = Room.Wave;
+    CombatPerformanceTrace->InitialEnemyHealth = bRoute ? StartHealth : double(Director->ActorTargets.Num() + Snapshots.Num()) * SampleHealth;
+    CombatPerformanceTrace->Scene = Scene;
+    CombatPerformanceTrace->Room = Room.RoomId;
+    CombatPerformanceTrace->Wave = Room.Wave;
     Result.SetBoolField(TEXT("ready"), true);
     Result.SetNumberField(TEXT("actor_targets"), Director->ActorTargets.Num());
     Result.SetNumberField(TEXT("mass_targets"), Snapshots.Num());
     Result.SetNumberField(TEXT("official_mass_targets"), Director->MassTargets.Num());
-    Result.SetNumberField(TEXT("mage_start_health"), Trace->Mage->InitialHealth);
-    Result.SetNumberField(TEXT("stander_start_health"), Trace->Stander->InitialHealth);
+    Result.SetNumberField(TEXT("mage_start_health"), CombatPerformanceTrace->Mage->InitialHealth);
+    Result.SetNumberField(TEXT("stander_start_health"), CombatPerformanceTrace->Stander->InitialHealth);
     Result.SetStringField(TEXT("boss"), GetPathNameSafe(Director->Boss ? Director->Boss->GetClass() : nullptr));
     return true;
 }
@@ -315,13 +315,13 @@ bool FExpeditionCombatPerformanceProbe::Pulse(APlayerController& Local, FString&
 void FExpeditionCombatPerformanceProbe::WriteState(const APlayerController& Local, FJsonObject& State)
 {
     const auto* Director = GetAuthorityRun(Local);
-    if (!Director || !Trace || Trace->World.Get() != Local.GetWorld() || Trace->Scene.IsEmpty())
+    if (!Director || !CombatPerformanceTrace || CombatPerformanceTrace->World.Get() != Local.GetWorld() || CombatPerformanceTrace->Scene.IsEmpty())
     {
         return;
     }
     const int32 Index = Director->ActiveRoom;
     const bool bInWave = Director->Phase == EDungeonRunPhase::Encounter && Director->Rooms.IsValidIndex(Index) &&
-        Director->Rooms[Index].RoomId == Trace->Room && Director->Rooms[Index].Wave == Trace->Wave;
+        Director->Rooms[Index].RoomId == CombatPerformanceTrace->Room && Director->Rooms[Index].Wave == CombatPerformanceTrace->Wave;
     const auto Views = Director->Mass->GetSnapshots();
     double EnemyHealth = 0;
     for (const FPureMassView& View : Views)
@@ -344,10 +344,10 @@ void FExpeditionCombatPerformanceProbe::WriteState(const APlayerController& Loca
     Sample->SetBoolField(TEXT("in_wave"), bInWave);
     Sample->SetNumberField(TEXT("actors"), Director->ActorTargets.Num());
     Sample->SetNumberField(TEXT("mass"), Views.Num());
-    Sample->SetNumberField(TEXT("mage_casts"), Trace->Mage->Casts);
-    Sample->SetNumberField(TEXT("stander_casts"), Trace->Stander->Casts);
-    Sample->SetNumberField(TEXT("enemy_health_loss"), Trace->InitialEnemyHealth - EnemyHealth);
-    Sample->SetNumberField(TEXT("party_health_loss"), HealthLoss(*Trace->Mage) + HealthLoss(*Trace->Stander));
+    Sample->SetNumberField(TEXT("mage_casts"), CombatPerformanceTrace->Mage->Casts);
+    Sample->SetNumberField(TEXT("stander_casts"), CombatPerformanceTrace->Stander->Casts);
+    Sample->SetNumberField(TEXT("enemy_health_loss"), CombatPerformanceTrace->InitialEnemyHealth - EnemyHealth);
+    Sample->SetNumberField(TEXT("party_health_loss"), HealthLoss(*CombatPerformanceTrace->Mage) + HealthLoss(*CombatPerformanceTrace->Stander));
     State.SetObjectField(TEXT("perf_combat"), Sample);
 }
 #endif

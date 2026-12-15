@@ -152,7 +152,7 @@ namespace
         }
     };
 
-    TSharedPtr<FGuardianTrace> Trace;
+    TSharedPtr<FGuardianTrace> GuardianProbeTrace;
 
     /** 放置测试角色或守关者后沿用服务端移动和所属客户端位置复制。 */
     bool Place(ACharacter& Character, FVector Ground)
@@ -227,9 +227,9 @@ bool FExpeditionGuardianProbe::Watch(APlayerController& Local, FString& Error)
         Error = TEXT("Guardian observations require the actual local expedition controller");
         return false;
     }
-    Trace = MakeShared<FGuardianTrace>();
-    Trace->World = Local.GetWorld();
-    const TWeakPtr<FGuardianTrace> Weak = Trace;
+    GuardianProbeTrace = MakeShared<FGuardianTrace>();
+    GuardianProbeTrace->World = Local.GetWorld();
+    const TWeakPtr<FGuardianTrace> Weak = GuardianProbeTrace;
     FTSTicker::GetCoreTicker().AddTicker(FTickerDelegate::CreateLambda([Weak](float)
     {
         const auto Current = Weak.Pin();
@@ -323,7 +323,7 @@ bool FExpeditionGuardianProbe::TestPattern(APlayerController& Host, const FStrin
             Guest = Cast<ADungeonPlayerCharacter>(PC->GetPawn());
         }
     }
-    if (!Trace || !Brain || !Guest || !Boss->FindComponentByClass<UBossPatternDirectorComponent>() ||
+    if (!GuardianProbeTrace || !Brain || !Guest || !Boss->FindComponentByClass<UBossPatternDirectorComponent>() ||
         Run->Phase != EDungeonRunPhase::Encounter || !Run->Rooms.IsValidIndex(Run->ActiveRoom))
     {
         Error = TEXT("Missing live expedition boss, pattern director, observer or guest");
@@ -493,29 +493,29 @@ void FExpeditionGuardianProbe::WriteState(const APlayerController& Local, FJsonO
 {
     const auto* Director = ADungeonRunDirector::Find(Local.GetWorld());
     const auto* Pawn = Cast<ADungeonPlayerCharacter>(Local.GetPawn());
-    if (!Trace || Trace->World.Get() != Local.GetWorld() || !Director || !Pawn)
+    if (!GuardianProbeTrace || GuardianProbeTrace->World.Get() != Local.GetWorld() || !Director || !Pawn)
     {
         return;
     }
     auto View = MakeShared<FJsonObject>();
-    View->SetStringField(TEXT("class"), Trace->ClassPath);
-    View->SetBoolField(TEXT("footprint"), Trace->bFootprint);
-    View->SetBoolField(TEXT("exclamation"), Trace->bExclamation);
-    View->SetBoolField(TEXT("legacy_pulse"), Trace->bLegacyPulse);
+    View->SetStringField(TEXT("class"), GuardianProbeTrace->ClassPath);
+    View->SetBoolField(TEXT("footprint"), GuardianProbeTrace->bFootprint);
+    View->SetBoolField(TEXT("exclamation"), GuardianProbeTrace->bExclamation);
+    View->SetBoolField(TEXT("legacy_pulse"), GuardianProbeTrace->bLegacyPulse);
     auto Warnings = MakeShared<FJsonObject>();
     auto Released = MakeShared<FJsonObject>();
-    for (const auto& Pair : Trace->Warnings)
+    for (const auto& Pair : GuardianProbeTrace->Warnings)
     {
         Warnings->SetStringField(Pair.Key, Pair.Value);
     }
-    for (const auto& Pair : Trace->Released)
+    for (const auto& Pair : GuardianProbeTrace->Released)
     {
         Released->SetNumberField(Pair.Key, Pair.Value);
     }
     View->SetObjectField(TEXT("patterns"), Warnings);
     View->SetObjectField(TEXT("released"), Released);
-    View->SetBoolField(TEXT("axe_during_nova"), Trace->bConcurrent);
-    View->SetBoolField(TEXT("attacking"), Trace->Guardian.IsValid() && Trace->Guardian->IsAttacking());
+    View->SetBoolField(TEXT("axe_during_nova"), GuardianProbeTrace->bConcurrent);
+    View->SetBoolField(TEXT("attacking"), GuardianProbeTrace->Guardian.IsValid() && GuardianProbeTrace->Guardian->IsAttacking());
     View->SetBoolField(TEXT("downed"), Pawn->IsDungeonDowned());
     View->SetBoolField(TEXT("victory"), Director->Phase == EDungeonRunPhase::Victory);
     View->SetNumberField(TEXT("health"), Pawn->GetAbilitySystemComponent()->GetNumericAttribute(UMyAttributeSet::GetHealthAttribute()));
@@ -535,7 +535,7 @@ void FExpeditionGuardianProbe::WriteState(const APlayerController& Local, FJsonO
         }
     }
     TArray<TSharedPtr<FJsonValue>> Montages;
-    for (const auto& Name : Trace->Montages)
+    for (const auto& Name : GuardianProbeTrace->Montages)
     {
         Montages.Add(MakeShared<FJsonValueString>(Name));
     }

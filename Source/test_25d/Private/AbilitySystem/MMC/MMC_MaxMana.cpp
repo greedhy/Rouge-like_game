@@ -1,8 +1,10 @@
-// Fill out your copyright notice in the Description page of Project Settings.
+// 调用链：次级属性 GE 应用或智力变化 → GAS 聚合器 → 最大法力计算。
 
 #include "AbilitySystem/MMC/MMC_MaxMana.h"
 #include "AbilitySystem/MyAttributeSet.h"
-#include "Interface/CombatInterface.h"
+#include "SecondaryAttributeLevel.h"
+
+// 持续捕获目标属性，增益移除时仍按实时数值计算。
 UMMC_MaxMana::UMMC_MaxMana()
 {
     IntelligenceDef.AttributeToCapture = UMyAttributeSet::GetIntelligenceAttribute();
@@ -11,6 +13,7 @@ UMMC_MaxMana::UMMC_MaxMana()
     RelevantAttributesToCapture.Add(IntelligenceDef);
 }
 
+// 解析捕获值和来源等级，允许换图期间原角色已退出世界。
 float UMMC_MaxMana::CalculateBaseMagnitude_Implementation(const FGameplayEffectSpec& Spec) const
 {
     //gather tag from source and target
@@ -24,12 +27,7 @@ float UMMC_MaxMana::CalculateBaseMagnitude_Implementation(const FGameplayEffectS
     GetCapturedAttributeMagnitude(IntelligenceDef, Spec, EvaluationParameters, Intelligence);
     Intelligence = FMath::Max(Intelligence, 0.f);
 
-    int32 PlayerLevel = 1;
-
-    if (Spec.GetContext().GetSourceObject()->Implements<UCombatInterface>())
-    {
-        PlayerLevel = ICombatInterface::Execute_GetPlayerLevel(Spec.GetContext().GetSourceObject());
-    }
+    const int32 PlayerLevel = SecondaryAttributeLevel::Resolve(Spec.GetContext());
 
     return 50 + Intelligence * 10 + PlayerLevel * 10.f;
 }

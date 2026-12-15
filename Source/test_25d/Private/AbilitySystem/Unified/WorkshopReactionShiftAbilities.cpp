@@ -19,7 +19,7 @@ UE_DEFINE_GAMEPLAY_TAG_STATIC(TAG_ConductiveRechargeCooldown, "Cooldown.Mage.Con
 namespace
 {
     const FGuid SelectId(0, 0, 0, 1);
-    const FGuid ConsumeId(0, 0, 0, 2);
+    const FGuid ShiftConsumeId(0, 0, 0, 2);
     const FGuid PulseId(0, 0, 0, 3);
     const FGuid ResultId(0, 0, 0, 4);
 
@@ -41,9 +41,9 @@ namespace
 
         Graph.EntryNodeId = SelectId;
         Graph.Nodes = {{SelectId, TEXT("Query.SelectTargets"), Query},
-                       {ConsumeId, TEXT("Status.ConsumeExposure"), Consume},
+                       {ShiftConsumeId, TEXT("Status.ConsumeExposure"), Consume},
                        {PulseId, TEXT("Presentation.ElementPulse"), Pulse}};
-        Graph.Edges = {{SelectId, ConsumeId, TEXT("TargetFound")}, {SelectId, PulseId, TEXT("Completed")}};
+        Graph.Edges = {{SelectId, ShiftConsumeId, TEXT("TargetFound")}, {SelectId, PulseId, TEXT("Completed")}};
     }
 } // namespace
 
@@ -64,7 +64,7 @@ UWorkshopSteamCondensation::UWorkshopSteamCondensation()
     auto* Apply =
         FObjectInitializer::Get().CreateDefaultSubobject<UAbilityApplyExposureConfig>(Graph, TEXT("CondenseReaction"));
     Graph->Nodes.Add({ResultId, TEXT("Status.ApplyExposure"), Apply});
-    Graph->Edges.Add({ConsumeId, ResultId, TEXT("Consumed")});
+    Graph->Edges.Add({ShiftConsumeId, ResultId, TEXT("Consumed")});
 }
 
 UWorkshopConductiveRecharge::UWorkshopConductiveRecharge()
@@ -90,6 +90,6 @@ UWorkshopConductiveRecharge::UWorkshopConductiveRecharge()
     const FGuid RestoreId(0, 0, 0, 5);
     Graph->Nodes.Add({ResultId, TEXT("Spatial.TargetOrigin"), Origin});
     Graph->Nodes.Add({RestoreId, TEXT("Effect.RestoreSelf"), Restore});
-    Graph->Edges.Add({ConsumeId, ResultId, TEXT("Consumed")});
+    Graph->Edges.Add({ShiftConsumeId, ResultId, TEXT("Consumed")});
     Graph->Edges.Add({ResultId, RestoreId, TEXT("Located")});
 }
