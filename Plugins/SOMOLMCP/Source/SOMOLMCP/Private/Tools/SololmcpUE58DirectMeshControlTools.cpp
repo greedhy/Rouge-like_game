@@ -22,7 +22,6 @@
 #include "MovieSceneBindingProxy.h"
 #include "MovieScenePossessable.h"
 #include "MovieSceneSpawnable.h"
-#include "Polygroups/GroupSetAdapter.h"
 #include "Polygroups/PolygroupUtil.h"
 #include "RigVMCore/RigVMStruct.h"
 #include "RigVMEditorBlueprintLibrary.h"

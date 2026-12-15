@@ -27,7 +27,9 @@
 #include "Animation/MorphTarget.h"
 #include "Rendering/SkeletalMeshLODImporterData.h"
 #include "Rendering/SkeletalMeshLODModel.h"
-#include "PerPlatformProperties.h"
+#define SOMOLMCP_COMPAT_NEED_PERPLATFORM
+#include "SololmcpEngineCompat.h"
+#undef SOMOLMCP_COMPAT_NEED_PERPLATFORM
 #include "ReferenceSkeleton.h"
 
 // PhysicsAsset

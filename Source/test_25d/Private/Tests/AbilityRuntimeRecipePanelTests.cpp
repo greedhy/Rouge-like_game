@@ -1915,10 +1915,10 @@ bool FRuntimeRecipeDeveloperRestoration::RunTest(const FString&)
     TestTrue(TEXT("Existing equipment-like source is accepted"),
              Player.Developer->SetContribution(Tag, ExternalRadius(TEXT("External.Before"), 1.5f), Error));
     FGameplayAbilitySpec Original(Definition->Base.AbilityClass, 4, INDEX_NONE, F.Target);
-    Original.DynamicAbilityTags.AddTag(FMyGameplayTags::Get().InputTag_LMB);
-    Original.DynamicAbilityTags.AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
+    Original.GetDynamicSpecSourceTags().AddTag(FMyGameplayTags::Get().InputTag_LMB);
+    Original.GetDynamicSpecSourceTags().AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
     const auto OriginalHandle = Player.ASC->GiveAbility(Original);
-    const auto OriginalTags = Player.ASC->FindAbilitySpecFromHandle(OriginalHandle)->DynamicAbilityTags;
+    const auto OriginalTags = Player.ASC->FindAbilitySpecFromHandle(OriginalHandle)->GetDynamicSpecSourceTags();
     const int32 Count = Player.ASC->GetActivatableAbilities().Num();
     if (!TestTrue(TEXT("Preview starts without borrowing original spec"),
                   Player.Developer->BeginPreview(Definition->DefinitionId, Error)))
@@ -1932,7 +1932,7 @@ bool FRuntimeRecipeDeveloperRestoration::RunTest(const FString&)
     TestFalse(TEXT("Permanent handle is never claimed"), Player.Developer->OwnsTemporaryAbility(OriginalHandle));
     TestEqual(TEXT("Exactly one temporary spec is added"), Player.ASC->GetActivatableAbilities().Num(), Count + 1);
     TestTrue(TEXT("Original input/status tags stay byte-equivalent"),
-             Player.ASC->FindAbilitySpecFromHandle(OriginalHandle)->DynamicAbilityTags == OriginalTags);
+             Player.ASC->FindAbilitySpecFromHandle(OriginalHandle)->GetDynamicSpecSourceTags() == OriginalTags);
     TestTrue(TEXT("Preview edit is applied"), Player.Developer->ApplyEdit(RadiusEdit(*Player.Developer, 2.f), Error));
     TestTrue(TEXT("Another system can add a later source"),
              Player.Developer->SetContribution(Tag, ExternalRadius(TEXT("External.During"), 1.1f), Error));
@@ -1942,7 +1942,7 @@ bool FRuntimeRecipeDeveloperRestoration::RunTest(const FString&)
     if (TestNotNull(TEXT("Original permanent grant remains"), Restored))
     {
         TestEqual(TEXT("Original level is preserved"), Restored->Level, 4);
-        TestTrue(TEXT("Original input and status are preserved"), Restored->DynamicAbilityTags == OriginalTags);
+        TestTrue(TEXT("Original input and status are preserved"), Restored->GetDynamicSpecSourceTags() == OriginalTags);
         TestEqual(TEXT("Original source ownership is preserved"), Restored->SourceObject.Get(),
                   static_cast<UObject*>(F.Target));
     }

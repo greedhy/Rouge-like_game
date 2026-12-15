@@ -97,6 +97,8 @@ UWorkshopFrostSurge::UWorkshopFrostSurge()
     ManaCost = 22.f;
     Cooldown = 8.f;
     SpellName = NSLOCTEXT("SkillCards", "FrostSurge", "霜锋潮");
+    SpellUsage = NSLOCTEXT("SkillCards", "FrostSurgeUsage",
+                           "鼠标指向地面按技能键，霜潮从落点向外扩散；用于对聚集的敌人施加冻僵。");
     SpellSummary =
         NSLOCTEXT("SkillCards", "FrostSurgeSummary", "从落点向外推进冰霜波前，最远 4.8 米，最多命中 12 个敌人。");
 
@@ -127,6 +129,8 @@ UWorkshopWetArc::UWorkshopWetArc()
     ManaCost = 14.f;
     Cooldown = 6.f;
     SpellName = NSLOCTEXT("SkillCards", "WetArc", "潮印放电");
+    SpellUsage = NSLOCTEXT("SkillCards", "WetArcUsage",
+                           "先使敌人潮湿，再指向其附近地面按技能键；只选择潮湿敌人，没有合格目标时空放。");
     SpellSummary = NSLOCTEXT("SkillCards", "WetArcSummary", "向落点 4.25 米内最近的最多 3 个潮湿敌人放电。");
 
     auto* Query =

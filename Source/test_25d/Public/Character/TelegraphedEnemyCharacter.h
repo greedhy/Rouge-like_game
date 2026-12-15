@@ -53,6 +53,8 @@ public:
     void ShowActiveFootprint(int32 Serial, const FVector* Impact = nullptr);
     void FinishAttack(int32 Serial);
     bool IsAttackCurrent(int32 Serial, int32 Lease) const;
+    /** HUD 读取当前生命的复制预警阶段，不依赖服务端专用的攻击活动标记。 */
+    bool HasActiveAttackWarning() const;
     bool IsAttacking() const
     {
         return bAttackActive;
@@ -79,6 +81,7 @@ protected:
     }
 
 private:
+    bool IsPresentationCurrent() const;
     void ClearImpact();
     void BuildFootprint();
     UFUNCTION()

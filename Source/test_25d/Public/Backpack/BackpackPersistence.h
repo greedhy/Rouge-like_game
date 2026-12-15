@@ -100,10 +100,10 @@ public:
     // 拒绝空、过长或包含控制字符的玩家身份。
     static bool IsValidPlayerId(const FString& PlayerId);
 
-private:
     // 将玩家身份编码为十六进制存档槽名，避免原始路径字符。
     static FString MakeSaveSlotName(const FString& PlayerId);
 
+private:
     static FCriticalSection SessionLockGuard;
     static TSet<FString> ActiveSessionLocks;
 };

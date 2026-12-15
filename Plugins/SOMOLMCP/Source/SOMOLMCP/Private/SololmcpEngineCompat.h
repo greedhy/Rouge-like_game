@@ -79,6 +79,15 @@
 #define SOMOLMCP_STRUCTUTILS_PREFIXED_HEADERS \
 	(ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 5))
 
+// UE 5.8 replaces the recursive bool in the UObject outer traversal overloads.
+#if ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 8)
+#define SOMOLMCP_DIRECT_OBJECTS EGetObjectsFlags::None
+#define SOMOLMCP_NESTED_OBJECTS EGetObjectsFlags::IncludeNestedObjects
+#else
+#define SOMOLMCP_DIRECT_OBJECTS false
+#define SOMOLMCP_NESTED_OBJECTS true
+#endif
+
 // ── opt-in include shims ───────────────────────────────────────────────────
 //
 // The macros above are free to include anywhere. The header shims are NOT:

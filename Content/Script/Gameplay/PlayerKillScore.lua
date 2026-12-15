@@ -30,4 +30,18 @@ function M.Forget(session)
     players[session] = nil
 end
 
+-- The caller immediately copies these numeric values. No Lua table references are persisted.
+function M.ExportCheckpoint(session)
+    local tally = players[session]
+    if not tally then
+        return 0, 0, {}
+    end
+    return tally.world[normal], tally.world[elite], tally.rooms
+end
+
+-- C++ supplied a new, validated room table. Replacing the tally does not replay kill events.
+function M.RestoreCheckpoint(session, worldNormal, worldElite, rooms)
+    players[session] = {world = {worldNormal, worldElite}, rooms = rooms}
+end
+
 return M

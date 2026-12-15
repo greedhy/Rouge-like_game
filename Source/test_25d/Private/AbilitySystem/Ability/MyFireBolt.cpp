@@ -4,6 +4,7 @@
 #include "AbilitySystem/Unified/Nodes/AbilityTraditionalNodeExecutions.h"
 #include "AbilitySystem/Unified/Nodes/AbilityNativeProjectileParameterNodes.h"
 #include "AbilitySystem/Unified/AbilityGraphDefinition.h"
+#include "AbilitySystem/Unified/Nodes/AbilityInputDamageNode.h"
 
 #include "AbilitySystemBlueprintLibrary.h"
 #include "MyGameplayTags.h"
@@ -154,6 +155,18 @@ void UMyFireBolt::SpawnProjectiles(const FVector& ProjectileTargetLocation, cons
         auto* Call = NewObject<UAbilityActorProjectileContext>(this);
         Call->bOverridePitch = bOverridePitch;
         Call->PitchOverride = PitchOverride;
+        // 读取这次施法已冻结的主命中节点。独立分支（例如火焰余辉）不会决定整枚弹体的颜色。
+        const auto* DamageNode = GetRuntimeRecipeSnapshot().Graph->Nodes.FindByPredicate([](const FAbilityGraphNode& Node)
+        {
+            return Node.NodeId == AbilityNativeProjectileParameters::PrimaryDamageNodeId &&
+                   Node.TypeId == TEXT("Effect.InputDamage");
+        });
+        const auto* DamageConfig = DamageNode ? Cast<UAbilityInputDamageNodeConfig>(DamageNode->Config) : nullptr;
+        if (DamageConfig && (DamageConfig->ElementOverride == EAbilityElement::Water ||
+                             DamageConfig->ElementOverride == EAbilityElement::Ice))
+        {
+            Call->BoltVisual = DamageConfig->ElementOverride;
+        }
         Input.Context = Call;
         FString Error;
         FAbilityTargetToken Target;

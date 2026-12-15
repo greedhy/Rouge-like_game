@@ -1,6 +1,8 @@
 // 调用链：BeginPlay 创建存档 VM 和 Widget → 初始化视图并加载存档 → 依选择打开房间或职业界面。
 
 #include "UI/HUD/LoadScreenHUD.h"
+#include "Camp/CampSanctuary.h"
+#include "Game/MyGameInstance.h"
 
 #include "Blueprint/UserWidget.h"
 #include "UI/ViewModel/MVVM_LoadScreen.h"
@@ -27,7 +29,7 @@ void ALoadScreenHUD::BeginPlay()
         ShowModeSelection();
 }
 
-// Both creation and mode selection use the same menu frame and input focus.
+// 进入营地或选择职业前关闭选档弹窗，避免切回时恢复旧的核对报告或删除确认。
 bool ALoadScreenHUD::OpenRoomMenu()
 {
     if (!RoomMenuWidget)
@@ -38,6 +40,7 @@ bool ALoadScreenHUD::OpenRoomMenu()
     {
         return false;
     }
+    LoadScreenWidget->DismissSaveDialogs();
     LoadScreenWidget->SetVisibility(ESlateVisibility::Collapsed);
     if (!RoomMenuWidget->IsInViewport())
         RoomMenuWidget->AddToViewport(50);
@@ -49,6 +52,17 @@ bool ALoadScreenHUD::OpenRoomMenu()
 
 void ALoadScreenHUD::ShowModeSelection()
 {
+    // 角色身份核验成功后进入可操控角色的真实关卡。旧安装缺图时仍能通过原菜单出征。
+    auto* Game = GetGameInstance<UMyGameInstance>();
+    if (Game && ACampSanctuary::Travel(*Game))
+    {
+        LoadScreenWidget->SetIsEnabled(false);
+        if (RoomMenuWidget)
+        {
+            RoomMenuWidget->SetIsEnabled(false);
+        }
+        return;
+    }
     if (OpenRoomMenu())
     {
         RoomMenuWidget->ShowModeSelection();
@@ -62,10 +76,12 @@ void ALoadScreenHUD::ShowProfessionSelection()
         RoomMenuWidget->ShowProfessionSelection();
     }
 }
+// 在营地可能已完成关票或更换档案。重新载入三个槽位，避免上一轮的远征提示留在界面上。
 void ALoadScreenHUD::ShowSaveSelection()
 {
     if (RoomMenuWidget)
         RoomMenuWidget->SetVisibility(ESlateVisibility::Collapsed);
+    LoadScreenViewModel->LoadData();
     LoadScreenWidget->SetVisibility(ESlateVisibility::Visible);
     GetOwningPlayerController()->SetInputMode(FInputModeUIOnly());
     if (auto* Rooms = GetGameInstance()->GetSubsystem<URoomSubsystem>())

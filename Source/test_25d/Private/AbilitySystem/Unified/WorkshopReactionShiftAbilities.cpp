@@ -55,6 +55,8 @@ UWorkshopSteamCondensation::UWorkshopSteamCondensation()
     ManaCost = 12.f;
     Cooldown = 6.f;
     SpellName = NSLOCTEXT("SkillCards", "SteamCondensation", "蒸汽冷凝");
+    SpellUsage = NSLOCTEXT("SkillCards", "SteamCondensationUsage",
+                           "先用水火相互作用使敌人带有蒸汽，再指向附近按技能键，消耗蒸汽并施加潮湿。");
     SpellSummary = NSLOCTEXT("SkillCards", "SteamCondensationSummary", "选中蒸汽状态的敌人，消耗蒸汽并施加潮湿。");
 
     BuildExposureQuery(*Graph, EAbilityExposure::Steam, 5,
@@ -73,6 +75,8 @@ UWorkshopConductiveRecharge::UWorkshopConductiveRecharge()
     ManaCost = 5.f;
     Cooldown = 7.f;
     SpellName = NSLOCTEXT("SkillCards", "ConductiveRecharge", "导电回充");
+    SpellUsage = NSLOCTEXT("SkillCards", "ConductiveRechargeUsage",
+                           "先以水雷配合使敌人导电，再指向附近按技能键消耗一名敌人的导电并回蓝。");
     SpellSummary = NSLOCTEXT("SkillCards", "ConductiveRechargeSummary", "消耗一名敌人的导电，恢复自身 9 点法力。");
 
     BuildExposureQuery(

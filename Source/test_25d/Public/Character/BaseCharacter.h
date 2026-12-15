@@ -27,9 +27,8 @@ class TEST_25D_API ABaseCharacter : public ACharacter, public IAbilitySystemInte
     GENERATED_BODY()
 
 public:
-    // Sets default values for this character's properties
-    // 初始化碰撞、武器挂点、地形与状态特效组件。
-    ABaseCharacter();
+    // 通过引擎默认子对象初始化角色网格、武器挂点、碰撞和状态特效。
+    ABaseCharacter(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
     // 返回当前角色或玩家状态持有的能力系统。
     virtual UAbilitySystemComponent* GetAbilitySystemComponent() const override;
     // 返回共享属性集合。
@@ -189,6 +188,8 @@ protected:
     void AddCharacterAbilities();
     /** 仅补齐本角色配置中标记为固定基础动作的Startup能力，不重放可装备技能授予。 */
     void EnsureIntrinsicCharacterAbilities();
+    /** 老角色档只记录可学习技能，在正式远征化身上另补配置中的拾取、事件监听等非目录能力。 */
+    void EnsureUnlistedStartingAbilities();
 
     //dissolve effects
     // 为角色和武器创建动态材质，再交由蓝图时间线推进溶解。

@@ -308,10 +308,11 @@ public class SOMOLMCP : ModuleRules
 		// all 41 of them on 5.7 even though the file does not reference MeshPartition
 		// once.
 		TryAddModule("PCG");
-		// StructUtils is a separate Experimental plugin module on 5.3 and was folded into
-		// CoreUObject from 5.4. Without it the PCG property-bag calls compile but fail to
-		// link there, so it is added when present rather than assumed either way.
-		TryAddModule("StructUtils");
+		// UE 5.8 exports the property-bag and instanced-struct types from CoreUObject.
+		if (Target.Version.MajorVersion == 5 && Target.Version.MinorVersion < 8)
+		{
+			TryAddModule("StructUtils");
+		}
 
 		TryAddModuleFamily("GEOMETRYSCRIPTING",
 			"GeometryScriptingCore", "GeometryScriptingEditor", "GeometryFramework");

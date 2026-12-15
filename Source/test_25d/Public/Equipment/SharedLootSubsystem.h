@@ -83,9 +83,13 @@ struct FPendingSharedLoot
     FPrimaryAssetId ItemId;
     UPROPERTY()
     FEquipmentRollData Roll;
+    UPROPERTY()
     FVector Location = FVector::ZeroVector;
+    UPROPERTY()
     int32 ItemLevel = 1;
+    UPROPERTY()
     int32 Seed = 0;
+    UPROPERTY()
     bool bEquipment = false;
     bool bReportedFailure = false;
 };
@@ -110,6 +114,7 @@ public:
     }
 
 private:
+    friend struct FExpeditionCheckpointGround;
     void Enqueue(const FSharedLootCounts& Counts, int32 Level, const FVector& Location);
     bool SpawnOne(FPendingSharedLoot& Item);
     UPROPERTY(Transient)

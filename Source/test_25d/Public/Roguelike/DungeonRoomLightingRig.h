@@ -39,6 +39,8 @@ public:
     void SetViewState(bool bNearby, bool bCurrent);
     // 主题只改变戏剧层的色彩，不改变房型、灯数和光度单位。
     void SetThemeColor(FLinearColor Color);
+    /** 流式事件房就绪时只更新当前实例的中心光，不修改宝箱模板和灯的数量。 */
+    void UseEventLighting();
     // 使用与主题组件相同的半开网格边界，避免门槛两侧都没有当前房。
     bool ContainsPlayerLocation(FVector Location) const;
     // 汇总本地组件的有效灯、阴影和粒子数，供 PIE 预算回读。

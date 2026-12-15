@@ -1,4 +1,4 @@
-// 调用链：真实试装输入 -> UUnifiedGraphAbility::ExecutePreparedInput -> CheckCost/Commit ->
+// 调用链：正式装槽/试装输入 -> UUnifiedGraphAbility::ExecutePreparedInput -> CheckCost/Commit ->
 // 统一图运行任务 -> 护盾或目标状态服务。默认图由类拥有，局内修改沿用独立编译快照。
 #include "AbilitySystem/Unified/WorkshopUtilityAbilities.h"
 
@@ -26,8 +26,12 @@ UWorkshopUtilityAbility::UWorkshopUtilityAbility()
 
 FString UWorkshopUtilityAbility::GetDescription(int32 Level)
 {
-    return FText::Format(NSLOCTEXT("SkillCards", "UtilityDescription", "{0}\n{1}\n法力 {2} · 冷却 {3} 秒"), SpellName,
-                         SpellSummary, FText::AsNumber(ManaCost), FText::AsNumber(Cooldown))
+    // UE 富文本解析器按行匹配标签；每段独立闭合，避免把跨行标签显示成正文。
+    return FText::Format(
+               NSLOCTEXT(
+                   "SkillCards", "UtilityDescriptionWithUsage",
+                   "<Title>{0}</>\n<Default>效果：{1}</>\n<Default>用法：{2}</>\n<Small>法力 {3} · 冷却 {4} 秒</>\n<Small>当前为固定数值技能，升级不改变效果。</>"),
+               SpellName, SpellSummary, SpellUsage, FText::AsNumber(ManaCost), FText::AsNumber(Cooldown))
         .ToString();
 }
 
@@ -84,6 +88,8 @@ UWorkshopArcaneBarrier::UWorkshopArcaneBarrier()
     ManaCost = 18.f;
     Cooldown = 8.f;
     SpellName = NSLOCTEXT("SkillCards", "ArcaneBarrier", "奥术护盾");
+    SpellUsage =
+        NSLOCTEXT("SkillCards", "ArcaneBarrierUsage", "危险来临前按已装备的技能键，立即为自身施加护盾，无需选择目标。");
     SpellSummary = NSLOCTEXT("SkillCards", "ArcaneBarrierSummary", "获得 40 点护盾，持续 4 秒。");
 
     // 图的私有配置必须以图为 Outer，确保预览/应用克隆时不会反写默认值。
@@ -100,6 +106,8 @@ UWorkshopStasisField::UWorkshopStasisField()
     ManaCost = 24.f;
     Cooldown = 9.f;
     SpellName = NSLOCTEXT("SkillCards", "StasisField", "凝滞力场");
+    SpellUsage = NSLOCTEXT("SkillCards", "StasisFieldUsage",
+                           "鼠标指向敌群所在的地面，按技能键石化范围内敌人，便于脱身或接续范围攻击。");
     SpellSummary = NSLOCTEXT("SkillCards", "StasisFieldSummary", "石化落点 2.8 米内最多 12 个敌人，持续 1.5 秒。");
 
     const auto& Initializer = FObjectInitializer::Get();

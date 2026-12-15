@@ -1,10 +1,12 @@
 /**
- * 激活链：装备组件授予Spec -> 输入触发GAS -> 服务器CanActivateAbility/Commit -> 锁定朝向 -> 可选Timeline任务或旧定时器 -> AdvanceAt按源动画位置执行事件 -> EndAbility。
+ * 激活链：装备组件授予Spec -> 输入触发GAS -> 服务器CanActivateAbility/Commit -> 锁定朝向 -> AdvanceAt执行动作事件。配置反击的格挡可由OnParried转到反击时间轴，接触帧复用近战节点执行，最后调用EndAbility。
  * 生命周期：InstancedPerActor的GA对象可重复激活，一次激活状态必须在结束时清理。EndAbility清定时器、格挡GE、蒙太奇及移动占用；取消时销毁记录的弹体，正常结束则由弹体自己的命中/寿命/代次负责收尾。
  * 网络：NetExecutionPolicy为ServerOnly，伤害与位移在权威端执行；不要把客户端本地GA实例活跃状态当作权威激活状态。人物/蒙太奇与弹体表现依赖各自已有复制通路，本类的事件数组与本次Projectiles记录不是独立复制快照。
  */
 // 主要调用链：装备授予动作 GA -> CanActivateAbility -> ActivateAbility -> Advance -> Execute / Move；发射物交由 AStanderWeaponProjectile 推进，EndAbility 清理占用。
 #include "AbilitySystem/Ability/StanderWeaponActionAbility.h"
+#include "AbilitySystem/MyAbilitySystemComponent.h"
+#include "AbilitySystem/Timeline/AbilityTimelineDefinition.h"
 #include "AbilitySystem/Unified/Nodes/AbilityMovementNodeExecutions.h"
 #include "AbilitySystem/Time/AbilityWorldTimeSubsystem.h"
 #include "AbilitySystem/Unified/Nodes/AbilityCharacterNodeExecutions.h"
@@ -83,23 +85,15 @@ void UStanderWeaponActionAbility::ApplyCost(FGameplayAbilitySpecHandle, const FG
     }
 }
 
-// 在蓝图默认对象上同步动作配置的技能标签。
+// 制作工具把动作身份写入蓝图默认值，存盘后由运行时读取该资产标签。
 void UStanderWeaponActionAbility::InitializeActionIdentity()
 {
-    // Editor-authored Blueprint CDO defaults must be serialized after assigning the
-    // data asset. UE 5.8's SetAssetTags is constructor-only and ensures in PostLoad.
+#if WITH_EDITOR
     if (HasAnyFlags(RF_ClassDefaultObject) && ActionConfig && ActionConfig->ActionTag.IsValid())
     {
-        PRAGMA_DISABLE_DEPRECATION_WARNINGS
-        AbilityTags = FGameplayTagContainer(ActionConfig->ActionTag);
-        PRAGMA_ENABLE_DEPRECATION_WARNINGS
+        EditorGetAssetTags() = FGameplayTagContainer(ActionConfig->ActionTag);
     }
-}
-// 加载完成后同步动作身份。
-void UStanderWeaponActionAbility::PostLoad()
-{
-    Super::PostLoad();
-    InitializeActionIdentity();
+#endif
 }
 // 编辑器中重算蒙太奇长度、标脏并检查长度一致性；运行时返回失败。
 bool UStanderWeaponActionAbility::RebuildActionMontage(UAnimMontage* Montage)
@@ -153,11 +147,13 @@ void UStanderWeaponActionAbility::ActivateAbility(FGameplayAbilitySpecHandle H, 
     NextEvent = 0;
     LastPosition = 0;
     GuardEnds = -1;
+    bParryCounterHit = false;
     Projectiles.Reset();
     OwnMovement = false;
     JumpOffset = 0;
     BlockedMoves.Reset();
     PendingHandoffInput = {};
+    PendingHandoffAim = FVector::ZeroVector;
     bConfirmedDamage = false;
     bEndingForHandoff = false;
     bContinueComboOnHandoff = false;
@@ -167,17 +163,8 @@ void UStanderWeaponActionAbility::ActivateAbility(FGameplayAbilitySpecHandle H, 
         EndAbility(H, I, A, true, true);
         return;
     }
-    Forward = Player->GetActorForwardVector().GetSafeNormal2D();
-    if (auto* PC = I->PlayerController.Get(); PC && PC->IsLocalController())
-    {
-        FHitResult Hit;
-        if (PC->GetHitResultUnderCursor(ECC_Visibility, false, Hit) && !Hit.ImpactPoint.ContainsNaN())
-        {
-            const FVector Aim = (Hit.ImpactPoint - Player->GetActorLocation()).GetSafeNormal2D();
-            if (!Aim.IsNearlyZero())
-                Forward = Aim;
-        }
-    }
+    const auto* MyASC = Cast<UMyAbilitySystemComponent>(I->AbilitySystemComponent.Get());
+    Forward = MyASC ? MyASC->ResolveStanderActionForward(H) : Player->GetActorForwardVector().GetSafeNormal2D();
     Player->SetActorRotation(Forward.Rotation());
     OriginRoom = INDEX_NONE;
     if (auto* D = ADungeonRunDirector::Find(GetWorld()))
@@ -226,8 +213,9 @@ void UStanderWeaponActionAbility::TimelinePosition(float SourcePosition)
             if (Now > PendingHandoffUntil)
             {
                 PendingHandoffInput = {};
+                PendingHandoffAim = FVector::ZeroVector;
             }
-            else if (Player->ComboComponent->TryWeaponHandoff(*this, Input))
+            else if (Player->ComboComponent->TryWeaponHandoff(*this, Input, PendingHandoffAim))
             {
                 return;
             }
@@ -235,7 +223,7 @@ void UStanderWeaponActionAbility::TimelinePosition(float SourcePosition)
     }
 }
 
-void UStanderWeaponActionAbility::BufferHandoff(FGameplayTag Input)
+void UStanderWeaponActionAbility::BufferHandoff(FGameplayTag Input, const FVector& Aim)
 {
     if (!IsActive() || !TimelineTask || !Player.IsValid() || !Input.IsValid())
     {
@@ -259,6 +247,7 @@ void UStanderWeaponActionAbility::BufferHandoff(FGameplayTag Input)
         Priority(Input) >= Priority(PendingHandoffInput))
     {
         PendingHandoffInput = Input;
+        PendingHandoffAim = Aim;
         PendingHandoffUntil = Now + .15;
     }
 }
@@ -352,6 +341,7 @@ void UStanderWeaponActionAbility::AdvanceAt(float Pos)
     }
     if (GuardHandle.IsValid() && Pos >= GuardEnds)
     {
+        StopListeningForParry();
         CurrentActorInfo->AbilitySystemComponent->RemoveActiveGameplayEffect(GuardHandle);
         GuardHandle.Invalidate();
     }
@@ -408,8 +398,18 @@ void UStanderWeaponActionAbility::Execute(const FStanderWeaponActionEvent& E)
     if (E.Kind == EStanderWeaponActionKind::Guard)
     {
         GuardEnds = E.Time + E.Duration;
+        StopListeningForParry();
         AbilityCharacterActions::CloseGuardWindow(ASC, GuardHandle);
         GuardHandle = AbilityCharacterActions::OpenGuardWindow(Source, TimelineTask ? -1.f : E.Duration, E.Parry);
+        if (IsActive() && Player.IsValid() && GuardHandle.IsValid() && ActionConfig->ParryCounterTimeline &&
+            E.Parry.bEnabled)
+        {
+            if (auto* Observer = Player->FindComponentByClass<UGuardParryComponent>())
+            {
+                ParryObserver = Observer;
+                ParryListener = Observer->OnParried.AddUObject(this, &ThisClass::QueueParryCounter);
+            }
+        }
         return;
     }
     const auto Params = MakeDamageEffectParamsFromClassDefaults();
@@ -453,6 +453,137 @@ void UStanderWeaponActionAbility::Execute(const FStanderWeaponActionEvent& E)
     };
     AbilityCharacterActions::ExecuteStrike(Source, Params, *Settings, Origin, Forward, Callbacks);
 }
+
+void UStanderWeaponActionAbility::QueueParryCounter(FActiveGameplayEffectHandle ConfirmedGuard)
+{
+    if (IsActive() && ConfirmedGuard.IsValid() && ConfirmedGuard == GuardHandle &&
+        !ParryCounterTimer.IsValid() && GetWorld())
+    {
+        // 命中适配器还在执行伤害或反射回调，下一帧再关闭格挡与切换蒙太奇。
+        ParryCounterTimer = GetWorld()->GetTimerManager().SetTimerForNextTick(
+            FTimerDelegate::CreateUObject(this, &ThisClass::StartParryCounter, ConfirmedGuard));
+    }
+}
+
+void UStanderWeaponActionAbility::StartParryCounter(FActiveGameplayEffectHandle ConfirmedGuard)
+{
+    ParryCounterTimer.Invalidate();
+    auto* ASC = CurrentActorInfo ? CurrentActorInfo->AbilitySystemComponent.Get() : nullptr;
+    auto* Pawn = Player.Get();
+    const auto Session = GetExecutionSession();
+    if (!IsActive() || !Pawn || Pawn->IsDungeonDowned() || Pawn->IsDead_Implementation() || Pawn->bIsStunned ||
+        !ASC || ConfirmedGuard != GuardHandle || !ASC->GetActiveGameplayEffect(ConfirmedGuard) ||
+        !Session || !Session->IsSourceCurrent())
+    {
+        return;
+    }
+    const auto* Combat = Cast<UStanderCombatConfig>(Pawn->SwordConfig);
+    auto* Definition = ActionConfig ? ActionConfig->ParryCounterTimeline.Get() : nullptr;
+    FAbilityTimelineSnapshot Preview;
+    FString Error;
+    if (!Combat || !Combat->Counter.Validate() || !Definition ||
+        !Definition->ResolveMontage(Combat->Counter.Montage, Preview, Error, true))
+    {
+        // 无效的可选后续配置保留正常格挡的剩余时间。
+        return;
+    }
+    StopListeningForParry();
+    // 时间轴与旧蒙太奇定时器两条入口都在这里移交，避免旧推进器结束新的反击动作。
+    Pawn->GetWorldTimerManager().ClearTimer(Timer);
+    AbilityCharacterActions::CloseGuardWindow(ASC, GuardHandle);
+    CloseTimelineTask();
+    PendingHandoffInput = {};
+    PendingHandoffAim = FVector::ZeroVector;
+    if (!IsActive() || GetExecutionSession() != Session || !Session->IsSourceCurrent())
+    {
+        return;
+    }
+    ParryCounterStrike = Combat->Counter;
+    TimelineTask = UAbilityTask_RunTimeline::RunAbilityTimeline(this, ParryCounterStrike.Montage, Definition, true);
+    TimelineTask->OnPosition.AddDynamic(this, &ThisClass::ParryCounterPosition);
+    TimelineTask->OnFinished.AddDynamic(this, &ThisClass::TimelineFinished);
+    TimelineTask->ReadyForActivation();
+}
+
+void UStanderWeaponActionAbility::ParryCounterPosition(float SourcePosition)
+{
+    auto* Pawn = Player.Get();
+    if (!TimelineTask || !Pawn || Pawn->IsDungeonDowned() || Pawn->IsDead_Implementation() || Pawn->bIsStunned)
+    {
+        TimelineFinished(true);
+        return;
+    }
+    if (bParryCounterHit || SourcePosition < ParryCounterStrike.Contact)
+    {
+        return;
+    }
+    if (TimelineTask->DurationBetween(ParryCounterStrike.Contact, SourcePosition) > .15f)
+    {
+        TimelineFinished(true);
+        return;
+    }
+    bParryCounterHit = true;
+    const TWeakObjectPtr<UStanderWeaponActionAbility> Self(this);
+    if (!DispatchExecutionAction(TEXT("Weapon.ParryCounter"), 0, [Self](int32)
+        {
+            if (auto* Ability = Self.Get())
+            {
+                Ability->ExecuteParryCounter();
+            }
+        }))
+    {
+        TimelineFinished(true);
+    }
+}
+
+void UStanderWeaponActionAbility::ExecuteParryCounter()
+{
+    auto* Pawn = Player.Get();
+    const auto* Combat = Pawn ? Cast<UStanderCombatConfig>(Pawn->SwordConfig) : nullptr;
+    FAbilitySourceToken Source;
+    FString Error;
+    if (!Combat || !AbilityExecutionIdentity::CaptureSource(Pawn, Source, Error))
+    {
+        return;
+    }
+    auto* Settings = NewObject<UAbilityCharacterStrikeNodeConfig>(this);
+    Settings->Profile = EAbilityCharacterStrikeProfile::StanderMixed;
+    Settings->EquipmentAbilityTag = ActionConfig->ActionTag;
+    Settings->Strike = ParryCounterStrike;
+    Settings->LocalDeathImpulse = Combat->CounterDeathImpulse;
+    Settings->SwingEffect = Combat->SwingEffect;
+    Settings->HitEffect = Combat->HitEffect;
+    FAbilityCharacterActionCallbacks Callbacks;
+    Callbacks.IsCurrent = [this, Session = GetExecutionSession()]()
+    {
+        return IsActive() && Session && GetExecutionSession() == Session && Session->IsSourceCurrent() &&
+               Player.IsValid() && !Player->IsDungeonDowned() && !Player->bIsStunned;
+    };
+    AbilityCharacterActions::ExecuteStrike(Source, MakeDamageEffectParamsFromClassDefaults(), *Settings,
+                                           Pawn->GetActorLocation(), Forward, Callbacks);
+}
+
+void UStanderWeaponActionAbility::CloseTimelineTask()
+{
+    if (auto* Task = TimelineTask.Get())
+    {
+        TimelineTask = nullptr;
+        Task->OnPosition.RemoveAll(this);
+        Task->OnFinished.RemoveAll(this);
+        Task->EndTask();
+    }
+}
+
+void UStanderWeaponActionAbility::StopListeningForParry()
+{
+    if (auto* Observer = ParryObserver.Get())
+    {
+        Observer->OnParried.Remove(ParryListener);
+    }
+    ParryObserver.Reset();
+    ParryListener.Reset();
+}
+
 // 清除定时器、技能效果和动画占用，按角色状态恢复移动并结束 GAS 激活。
 void UStanderWeaponActionAbility::EndAbility(FGameplayAbilitySpecHandle H, const FGameplayAbilityActorInfo* I,
                                              FGameplayAbilityActivationInfo A, bool R, bool C)
@@ -463,18 +594,16 @@ void UStanderWeaponActionAbility::EndAbility(FGameplayAbilitySpecHandle H, const
     bEndingForHandoff = false;
     bContinueComboOnHandoff = false;
     PendingHandoffInput = {};
+    PendingHandoffAim = FVector::ZeroVector;
+    StopListeningForParry();
+    CloseTimelineTask();
     CloseExecutionSession(C);
-    // 先解绑并关闭事件入口，后面的蒙太奇停止不能再触发一次结束回调。
-    if (TimelineTask)
-    {
-        auto* Task = TimelineTask.Get();
-        TimelineTask = nullptr;
-        Task->OnPosition.RemoveAll(this);
-        Task->OnFinished.RemoveAll(this);
-        Task->EndTask();
-    }
+    ParryCounterStrike = {};
     if (GetWorld())
+    {
         GetWorld()->GetTimerManager().ClearTimer(Timer);
+        GetWorld()->GetTimerManager().ClearTimer(ParryCounterTimer);
+    }
     if (bDestroyProjectiles)
         for (auto P : Projectiles)
             if (P.IsValid())

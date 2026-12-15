@@ -3,6 +3,9 @@
 
 #include "Player/MyPlayerController.h"
 #include <EnhancedInputSubsystems.h>
+#include "Game/ExpeditionLocalSettings.h"
+#include "Camera/PlayerCameraManager.h"
+#include "InputMappingContext.h"
 
 #include "AbilitySystemBlueprintLibrary.h"
 #include "EnhancedInputComponent.h"
@@ -294,6 +297,12 @@ void AMyPlayerController::RemoveMenuKeyboardRouting()
 
 void AMyPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+    if (auto* Inputs = ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(GetLocalPlayer());
+        Inputs && InstalledPlayerContext && InstalledPlayerContext != PlayerContext)
+    {
+        Inputs->RemoveMappingContext(InstalledPlayerContext);
+    }
+    InstalledPlayerContext = nullptr;
     ReleaseRecipeInput();
     if (auto* Panel = RecipeDebugPanel.Get())
     {
@@ -330,6 +339,15 @@ AMyPlayerController::AMyPlayerController()
     LastActor = nullptr;
     ThisActor = nullptr;
     Spline = CreateDefaultSubobject<USplineComponent>("Spline");
+}
+
+void AMyPlayerController::UpdateCameraManager(float DeltaSeconds)
+{
+    if (PlayerCameraManager && IsLocalController() && GetDefault<UExpeditionLocalSettings>()->bDisableCameraShakes)
+    {
+        PlayerCameraManager->StopAllCameraShakes(true);
+    }
+    Super::UpdateCameraManager(DeltaSeconds);
 }
 
 // 本地定期选择最近装备拾取目标，并更新光标高亮和技能指示器。
@@ -614,7 +632,29 @@ void AMyPlayerController::InitializeLocalInput()
     UEnhancedInputLocalPlayerSubsystem* Subsystem =
         ULocalPlayer::GetSubsystem<UEnhancedInputLocalPlayerSubsystem>(GetLocalPlayer());
     if (Subsystem)
-        Subsystem->AddMappingContext(PlayerContext, 0);
+    {
+        if (!InstalledPlayerContext)
+        {
+            InstalledPlayerContext = PlayerContext;
+            if (!GetDefault<UExpeditionLocalSettings>()->GameplayKeys.IsEmpty())
+            {
+                // 新控制器在选角/返回大厅后重建。保留每个方向的 Swizzle、Negate、触发器和原优先级。
+                InstalledPlayerContext = DuplicateObject(PlayerContext.Get(), this);
+                InstalledPlayerContext->ClearFlags(RF_Standalone | RF_Public);
+                InstalledPlayerContext->SetFlags(RF_Transient);
+                for (int32 Index = 0; Index < InstalledPlayerContext->GetMappings().Num(); ++Index)
+                {
+                    FEnhancedActionKeyMapping& Mapping = InstalledPlayerContext->GetMapping(Index);
+                    Mapping.Key = UExpeditionLocalSettings::GetGameplayKey(Mapping.Key);
+                }
+                Subsystem->RemoveMappingContext(PlayerContext);
+            }
+        }
+        if (!Subsystem->HasMappingContext(InstalledPlayerContext))
+        {
+            Subsystem->AddMappingContext(InstalledPlayerContext, 0);
+        }
+    }
     ApplyGameplayInputMode();
 }
 
@@ -644,12 +684,13 @@ void AMyPlayerController::SetupInputComponent()
 // 在角色状态允许时，将二维输入转换为控制器朝向的移动向量。
 void AMyPlayerController::Move(const FInputActionValue& InputActionValue)
 {
-    if (GetASC() && GetASC()->HasMatchingGameplayTag(FMyGameplayTags::Get().Player_Block_InputPressed))
+    const FVector2D MoveVector = InputActionValue.Get<FVector2D>();
+    auto* ASC = GetASC();
+    if (MoveVector.IsNearlyZero() || (ASC && !ASC->RequestOrdinaryMovement()))
     {
         return;
     }
 
-    const FVector2D MoveVector = InputActionValue.Get<FVector2D>();
     const FRotator Rotation = GetControlRotation();
     const FRotator YawRotation(0.f, Rotation.Yaw, 0.f);
 

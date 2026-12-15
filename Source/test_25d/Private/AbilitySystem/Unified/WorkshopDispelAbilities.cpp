@@ -99,8 +99,8 @@ bool UAbilityDispelSurfaceNodeExecution::Start(UAbilityGraphInstance& Owner, con
     const FVector Origin = AbilityWorkshopTerrainNodes::ResolveTerrainOrigin(*Caster, Input.Origin);
     const TOptional<ETerrainSurfaceType> Kind =
         Settings->bFilterByKind ? TOptional<ETerrainSurfaceType>(Settings->Kind) : TOptional<ETerrainSurfaceType>();
-    const auto Targets = AbilityWorkshopTerrainNodes::FindOwnedSurfaces(
-        *Caster, Origin, Settings->Radius, Kind, Settings->MaxTargets, Settings->bCloudLayer);
+    const auto Targets = AbilityWorkshopTerrainNodes::FindOwnedSurfaces(*Caster, Origin, Settings->Radius, Kind,
+                                                                        Settings->MaxTargets, Settings->bCloudLayer);
     for (const auto& Target : Targets)
     {
         if (bStopped || Owner.IsFinished() || !AbilityExecutionIdentity::ResolveSource(Input.SourceToken, Caster))
@@ -136,6 +136,8 @@ UWorkshopTerrainDispel::UWorkshopTerrainDispel()
     ManaCost = 10.f;
     Cooldown = 5.f;
     SpellName = NSLOCTEXT("SkillCards", "TerrainDispel", "涡流涤地");
+    SpellUsage = NSLOCTEXT("SkillCards", "TerrainDispelUsage",
+                           "指向自己铺设的临时地表附近按技能键，清除最近的地块；不会清除其他施法者的地表。");
     SpellSummary = NSLOCTEXT("SkillCards", "TerrainDispelSummary", "清除落点 3.6 米内最近的最多 2 块自有临时地表。");
 
     const auto& Initializer = FObjectInitializer::Get();

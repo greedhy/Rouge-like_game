@@ -145,6 +145,7 @@ private:
     TWeakObjectPtr<UAbilitySystemComponent> EffectASC;
     TMap<FGuid, FActiveGameplayEffectHandle> Handles;
     bool bMutating = false;
+    friend struct FExpeditionCheckpointAdapter;
     TWeakObjectPtr<UAbilitySystemComponent> WeaponASC;
     TArray<FGameplayAbilitySpecHandle> WeaponHandles;
     TMap<FGameplayAbilitySpecHandle, FGameplayTag> DisplacedSlots;

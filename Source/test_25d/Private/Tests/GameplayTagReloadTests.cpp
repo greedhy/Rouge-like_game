@@ -1,16 +1,22 @@
-// 调用链：清空模拟重载后的模块标签缓存 -> FMyGameplayTags::Get -> 从引擎标签树恢复伤害映射。
+// 调用链：重建模块的标签快照 → 原生注册表 → 校验标签值和伤害映射。
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
 #include "Misc/AutomationTest.h"
 #include "MyGameplayTags.h"
-#include "Templates/UnrealTemplate.h"
+#include "GameplayTagsManager.h"
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FGameplayTagModuleReloadTest, "test_25d.EnemyCombat.DamageTagsAfterModuleReload",
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FGameplayTagModuleReloadTest::RunTest(const FString&)
 {
     const FMyGameplayTags Before = FMyGameplayTags::Get();
-    const TGuardValue<FMyGameplayTags> SimulatedReload(FMyGameplayTags::GameplayTags, FMyGameplayTags());
-    const auto& Restored = FMyGameplayTags::Get();
+    const FMyGameplayTags Restored = FMyGameplayTags::BuildTagSnapshot();
+    auto& Manager = UGameplayTagsManager::Get();
+    TestEqual(TEXT("Physical damage is registered in the engine dictionary"),
+              Manager.RequestGameplayTag(TEXT("Damage.Physics"), false), Restored.Damage_Physics);
+    FGameplayTag Redirected;
+    TestTrue(TEXT("Legacy melee Blueprint pin imports as an asset reference"),
+             Manager.ImportSingleGameplayTag(Redirected, TEXT("Damage_Physics"), true));
+    TestEqual(TEXT("Legacy melee pin resolves to physical damage"), Redirected, Restored.Damage_Physics);
     TestTrue(TEXT("The editor's existing tag tree supplies the new module's physical damage tag"),
              Restored.Damage_Physics.IsValid() && Restored.Damage_Physics == Before.Damage_Physics);
     TestEqual(TEXT("All original damage types still resolve their resistance after reload"),

@@ -46,6 +46,17 @@ UTelegraphedEnemyAbility::UTelegraphedEnemyAbility()
     KnockbackForceMagnitude = 0;
     bIsRadialDamage = false;
 }
+// 保持原怪物资产只读，激活时复制一次完整的动作参数。
+bool UTelegraphedEnemyAbility::ReadAttackTuning(const ATelegraphedEnemyCharacter&, FStoneGolemAttackTuning& Out) const
+{
+    if (!AttackConfig)
+    {
+        return false;
+    }
+    Out = AttackConfig->Tuning;
+    return true;
+}
+
 // 检查配置、骨骼、生命状态、目标阵营、距离和视线，再交由 GAS 检查激活条件。
 bool UTelegraphedEnemyAbility::CanActivateAbility(FGameplayAbilitySpecHandle Handle,
                                                   const FGameplayAbilityActorInfo* Info,
@@ -59,20 +70,21 @@ bool UTelegraphedEnemyAbility::CanActivateAbility(FGameplayAbilitySpecHandle Han
         return false;
     }
     FString Error;
-    if (!Actor || !Info->AbilitySystemComponent.IsValid() || !AttackConfig || !AttackConfig->Tuning.Validate(Error) ||
+    FStoneGolemAttackTuning Tuning;
+    if (!Actor || !Info->AbilitySystemComponent.IsValid() || !ReadAttackTuning(*Actor, Tuning) || !Tuning.Validate(Error) ||
         !Actor->GetCombatConfig() || !Actor->GetCombatConfig()->DamageEffect ||
         !FMath::IsFinite(Actor->GetCombatConfig()->BaseDamage) || Actor->GetCombatConfig()->BaseDamage < 0 ||
         Actor->IsDead_Implementation() || Actor->IsDungeonPoolSleeping() || Actor->IsAttacking() || Actor->bIsStunned ||
         Actor->IsCombatReactionBlocking() ||
         !Actor->GetMesh()->GetAnimInstance() || !Actor->GetMesh()->GetSkeletalMeshAsset() ||
-        Actor->GetMesh()->GetSkeletalMeshAsset()->GetSkeleton() != AttackConfig->Tuning.Montage->GetSkeleton())
+        Actor->GetMesh()->GetSkeletalMeshAsset()->GetSkeleton() != Tuning.Montage->GetSkeleton())
         return false;
     AActor* Victim = Actor->CombatTarget;
     if (!IsValid(Victim) || !Victim->Implements<UCombatInterface>() || ICombatInterface::Execute_IsDead(Victim) ||
         !UMyAbilitySystemLibrary::IsNotFriend(Actor, Victim) || !ADungeonRunDirector::AllowsCombat(Actor, Victim) ||
-        Actor->GetDistanceTo(Victim) > AttackConfig->Tuning.ActivationRange)
+        Actor->GetDistanceTo(Victim) > Tuning.ActivationRange)
         return false;
-    if (AttackConfig->Tuning.bRequireLineOfSight &&
+    if (Tuning.bRequireLineOfSight &&
         !StoneGolemGeometry::Visible(Actor->GetWorld(), Actor, Actor->GetActorLocation(), Victim->GetActorLocation()))
         return false;
     return Super::CanActivateAbility(Handle, Info, Source, Target, Relevant);
@@ -117,12 +129,16 @@ void UTelegraphedEnemyAbility::ActivateAbility(FGameplayAbilitySpecHandle Handle
     }
     Golem = Cast<ATelegraphedEnemyCharacter>(Info->AvatarActor.Get());
     // 冻结本次伤害与池租约，后续回调必须仍属于同一次生命和攻击。
-    Snapshot = AttackConfig->Tuning;
+    if (!ReadAttackTuning(*Golem, Snapshot))
+    {
+        Abort();
+        return;
+    }
     SnapshotDamage = Golem->GetCombatConfig()->BaseDamage * Snapshot.DamageMultiplier;
     SelectedTarget = Golem->CombatTarget;
     SnapshotDamageEffect = Golem->GetCombatConfig()->DamageEffect;
     SnapshotDamageType =
-        AttackConfig->DamageType.IsValid() ? AttackConfig->DamageType : FMyGameplayTags::Get().Damage_Physics;
+        AttackConfig && AttackConfig->DamageType.IsValid() ? AttackConfig->DamageType : FMyGameplayTags::Get().Damage_Physics;
     Lease = Golem->GetDungeonPoolLease();
     ResetAttackClock();
     if (!UpdateAim() || !CommitAbility(Handle, Info, Activation))

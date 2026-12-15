@@ -97,6 +97,12 @@ public:
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
     TMap<TObjectPtr<UAnimMontage>, FAbilityTimelineMontagePhases> MontageVariants;
 
+#if WITH_EDITORONLY_DATA
+    /** 独立调参样例的作者预览动画。正式施法仍以 GA 当次传入的蒙太奇解析。 */
+    UPROPERTY(EditAnywhere, Category = "Authoring")
+    TSoftObjectPtr<UAnimMontage> PreviewMontage;
+#endif
+
     /** 校验连续覆盖并解析数据表，成功时生成独立施法 ID；失败不返回半份配置。 */
     bool Resolve(float MontageLength, FAbilityTimelineSnapshot& Out, FString& Error) const;
     /** 校验首版支持的连续非根运动播放，并拒绝会在变速边界前提前混出的配置。 */

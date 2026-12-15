@@ -77,6 +77,9 @@ public:
     /** 可选统一时间轴。配置后由其阶段时长决定倍率，PlayRate仅用于旧动作兼容。 */
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Timeline")
     TObjectPtr<UAbilityTimelineDefinition> Timeline = nullptr;
+    /** 可选的弹反后续时间轴，按角色战斗配置的 Counter 蒙太奇匹配变体。 */
+    UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Timeline")
+    TObjectPtr<UAbilityTimelineDefinition> ParryCounterTimeline = nullptr;
     UPROPERTY(EditAnywhere, BlueprintReadOnly)
     float ManaCost = 0;
     UPROPERTY(EditAnywhere, BlueprintReadOnly)

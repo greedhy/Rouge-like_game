@@ -61,6 +61,8 @@ UWorkshopEmberRupture::UWorkshopEmberRupture()
     ManaCost = 20.f;
     Cooldown = 7.f;
     SpellName = NSLOCTEXT("SkillCards", "EmberRupture", "熔印裂爆");
+    SpellUsage = NSLOCTEXT("SkillCards", "EmberRuptureUsage",
+                           "先使一名敌人灼热，再指向附近按技能键消耗灼热引爆；爆炸造成奥术伤害。");
     SpellSummary =
         NSLOCTEXT("SkillCards", "EmberRuptureSummary",
                   "消耗落点 4.5 米内最近敌人的灼热，以它为中心对 2.35 米内最多 5 名敌人造成基础奥术伤害 32。");
@@ -77,6 +79,8 @@ UWorkshopConductiveRelay::UWorkshopConductiveRelay()
     ManaCost = 18.f;
     Cooldown = 6.f;
     SpellName = NSLOCTEXT("SkillCards", "ConductiveRelay", "雷印传递");
+    SpellUsage = NSLOCTEXT("SkillCards", "ConductiveRelayUsage",
+                           "先用水雷配合使敌人导电，再指向附近按技能键；消耗导电后攻击其周围其他敌人。");
     SpellSummary =
         NSLOCTEXT("SkillCards", "ConductiveRelaySummary",
                   "消耗落点 4.5 米内最近敌人的导电，0.22 秒后从其原位置打击 3.3 米内最近的最多 3 名其他敌人。");

@@ -1,6 +1,9 @@
-// 调用链：服务器持久化调用提供者 → 玩家身份校验与会话互斥 → 本地存档读写；联合快照保存背包与装备记录。
-// 调用链：背包持久化调用 Load/Save → 校验玩家身份与槽位结构 → UE SaveGame 本地读写；会话锁仅在当前服务器进程内互斥。
+// 调用链：旧会话服务器 → 核对账号与认领记录 → 读取 JSON 或旧背包 → 按原始字节条件提交联合快照。
 #include "Backpack/BackpackPersistence.h"
+#include "Backpack/InventorySaveLock.h"
+#include "Game/CharacterInventoryStore.h"
+#include "Game/JsonSaveCodec.h"
+#include "Game/VerifiedLocalSave.h"
 
 #include "Kismet/GameplayStatics.h"
 #include "Misc/ScopeLock.h"
@@ -8,34 +11,77 @@
 FCriticalSection FServerLocalBackpackPersistenceProvider::SessionLockGuard;
 TSet<FString> FServerLocalBackpackPersistenceProvider::ActiveSessionLocks;
 
-// 读取玩家专属存档；失败时输出保持空快照，避免调用方复用上次数据。
-// 按玩家身份读取快照，失败时不沿用调用方旧快照。
+namespace
+{
+    /** 同时校验读取与覆盖前的旧快照，避免把其他账号或无法恢复的存档当作空背包重建。 */
+    bool IsReadableBackpack(const UBackpackPersistenceSaveGame* Save, const FString& PlayerId)
+    {
+        return IsValid(Save) && Save->PlayerId == PlayerId && Save->Snapshot.Capacity >= 0 &&
+               Save->Snapshot.Slots.Num() == Save->Snapshot.Capacity;
+    }
+}
+
+// 读取玩家专属存档，失败时输出保持空快照，避免调用方复用上次数据。
 bool FServerLocalBackpackPersistenceProvider::Load(const FString& PlayerId, FBackpackSnapshot& OutSnapshot) const
 {
     OutSnapshot = FBackpackSnapshot();
-    if (!IsValidPlayerId(PlayerId) || !UGameplayStatics::DoesSaveGameExist(MakeSaveSlotName(PlayerId), 0))
+    if (!IsValidPlayerId(PlayerId))
+    {
         return false;
+    }
+    FSystemWideCriticalSection Guard(InventorySaveLock::Name(TEXT("Test25D_OldBag_"), PlayerId));
+    if (!Guard.IsValid() ||
+        FVerifiedLocalSave::DoesSaveGameExist(FCharacterInventoryStore::LegacyClaimSlotName(PlayerId), 0))
+    {
+        return false;
+    }
     const UBackpackPersistenceSaveGame* SaveGame =
-        Cast<UBackpackPersistenceSaveGame>(UGameplayStatics::LoadGameFromSlot(MakeSaveSlotName(PlayerId), 0));
-    if (!IsValid(SaveGame) || SaveGame->PlayerId != PlayerId)
+        Cast<UBackpackPersistenceSaveGame>(FVerifiedLocalSave::LoadGameFromSlot(MakeSaveSlotName(PlayerId), 0));
+    if (!IsReadableBackpack(SaveGame, PlayerId))
+    {
         return false;
+    }
     OutSnapshot = SaveGame->Snapshot;
     return true;
 }
 
 // 校验快照容量后创建独立 SaveGame，并将玩家身份随快照一并写入。
-// 校验身份及容量结构后持久化联合快照。
 bool FServerLocalBackpackPersistenceProvider::Save(const FString& PlayerId, const FBackpackSnapshot& Snapshot)
 {
     if (!IsValidPlayerId(PlayerId) || Snapshot.Capacity < 0 || Snapshot.Slots.Num() != Snapshot.Capacity)
+    {
         return false;
+    }
+    // 同账号正在迁移时不改来源；认领后原件永久保留为备份，旧会话不再从此处恢复或提交物品。
+    FSystemWideCriticalSection Guard(InventorySaveLock::Name(TEXT("Test25D_OldBag_"), PlayerId));
+    if (!Guard.IsValid() ||
+        FVerifiedLocalSave::DoesSaveGameExist(FCharacterInventoryStore::LegacyClaimSlotName(PlayerId), 0))
+    {
+        return false;
+    }
+    const FString Slot = MakeSaveSlotName(PlayerId);
+    TArray<uint8> Original;
+    if (FVerifiedLocalSave::DoesSaveGameExist(Slot, 0))
+    {
+        // 首次迁移时 Original 可能是 GVAS。必须比较磁盘上实际读出的内容，重新编码会改变字节序列。
+        if (!FVerifiedLocalSave::LoadDataFromSlot(Original, Slot, 0) ||
+            !IsReadableBackpack(Cast<UBackpackPersistenceSaveGame>(FJsonSaveCodec::Decode(Original)), PlayerId))
+        {
+            return false;
+        }
+    }
     UBackpackPersistenceSaveGame* SaveGame = Cast<UBackpackPersistenceSaveGame>(
         UGameplayStatics::CreateSaveGameObject(UBackpackPersistenceSaveGame::StaticClass()));
     if (!IsValid(SaveGame))
+    {
         return false;
+    }
     SaveGame->PlayerId = PlayerId;
     SaveGame->Snapshot = Snapshot;
-    return UGameplayStatics::SaveGameToSlot(SaveGame, MakeSaveSlotName(PlayerId), 0);
+    FText Error;
+    TArray<uint8> Bytes;
+    return FJsonSaveCodec::Encode(*SaveGame, Bytes, Error) &&
+           FVerifiedLocalSave::WriteJson(Slot, 0, Bytes, Original.IsEmpty() ? nullptr : &Original, Error);
 }
 
 // 在临界区内登记玩家会话；同一玩家已有持锁会话时拒绝重复获取。

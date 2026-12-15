@@ -24,7 +24,8 @@ enum class ERoomFlowState : uint8
     InLobby,
     Updating,
     Starting,
-    Leaving
+    Leaving,
+    Reopening
 };
 DECLARE_MULTICAST_DELEGATE(FRoomStateChanged);
 class UNetDriver;
@@ -39,6 +40,20 @@ public:
     virtual void Deinitialize() override;
     UFUNCTION(BlueprintCallable)
     void StartSinglePlayer();
+    /** 从所选角色进入正式生成地牢，由本地权威端确定本次出征的装配参数。 */
+    UFUNCTION(BlueprintCallable)
+    void StartSingleExpedition();
+    /** 从当前房主角色持有的活动票据读取人数与种子，进入同一场远征。 */
+    UFUNCTION(BlueprintCallable)
+    void ResumeExpedition();
+    /** 从当前角色营地读取永久解锁的布局种子；LAN 仅房主可以提交自己保存的图。 */
+    void StartChartExpedition();
+    /** 绘图师的支路图在提交时复查当前单人或房主的个人许可。 */
+    void StartBranchExpedition();
+    /** 绘图师勘测单人直接出征，LAN 修改公开难度并要求客人重新准备。 */
+    void ChooseVeteranChart();
+    /** 营地按钮确认后调用；离开进程或返回标题前先走正常会话清理。 */
+    void LeaveCamp(bool bQuitGame);
     UFUNCTION(BlueprintCallable)
     void StartSwordShieldTrial();
 #if WITH_DEV_AUTOMATION_TESTS
@@ -51,6 +66,8 @@ public:
     void JoinRoom(const FString& Password);
     UFUNCTION(BlueprintCallable)
     void LeaveRoom();
+    /** 远征房主主动离开时，客人携带通知走同一退房流程，营地界面在旅行后显示原因。 */
+    void LeaveRoomWithNotice(const FText& Notice);
     UFUNCTION(BlueprintCallable)
     void ChangeRoomPassword(const FString& Password);
     UFUNCTION(BlueprintCallable)
@@ -85,18 +102,28 @@ public:
     FString SelectedPlayerName;
     UPROPERTY(BlueprintReadOnly)
     bool bReturnToMode = false;
-    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "2", ClampMax = "8"))
+    UPROPERTY(Config, EditAnywhere, BlueprintReadOnly, meta = (ClampMin = "1", ClampMax = "2"))
     int32 MaxPlayers = 2;
     static bool IsValidPassword(const FString& Password);
     static FString PasswordFingerprint(const FString& Password);
     static FString GeneratePassword();
+    /** 只返回仍可加入且双版本相同的会话；可选输出用于向持有正确密码的玩家解释版本问题。 */
     static TArray<int32> MatchingRoomIndices(const TArray<FOnlineSessionSearchResult>& Results,
-                                             const FString& Password);
+                                             const FString& Password, bool* bOutVersionMismatch = nullptr);
+    /** 玩法内容交付时在 DefaultGame.ini 递增本版本；该值与代码的 LAN 协议独立更新。 */
+    static int32 GetContentVersion();
+    /** 成功加入会话后将本机双版本携入旅行；服务器接收登录时再次校验。 */
+    static FString GetJoinVersionOptions();
+    static bool HasCompatibleJoinVersion(const FString& Options);
+    static const FString CurrentProtocol;
     static const FName ProtocolKey;
+    static const FName ContentVersionKey;
     static const FName PasswordKey;
     static const FName OpenKey;
 
 private:
+    UPROPERTY(Config)
+    int32 ExpeditionContentVersion = 1;
     IOnlineSessionPtr Sessions;
     TSharedPtr<FOnlineSessionSearch> Search;
     UPROPERTY()
@@ -105,6 +132,14 @@ private:
     bool bHosting = false, bAcceptingPlayers = false, bReturnScheduled = false;
     bool bSwordShieldTrial = false;
     bool bStanderTrial = false;
+    // 只在单人清理旧会话或房主关闭招募的异步阶段携带；每次正式出征都重新赋值。
+    TOptional<int32> PendingChartSeed;
+    FGuid PendingExpeditionId;
+    int32 PendingExpeditionFloor = 1;
+    bool bResumeExpedition = false;
+    bool bPendingVeteran = false;
+    // 仅房主在异步关闭大厅公告前记录。人数相同的成员替换或取消后再次准备也会改变版本。
+    uint32 StartingRosterRevision = 0;
     double Deadline = 0, ReturnAt = 0;
     enum class EAfterDestroy : uint8
     {
@@ -112,6 +147,9 @@ private:
         Create,
         Search,
         Single,
+        SingleExpedition,
+        Title,
+        Quit,
         Return
     };
     EAfterDestroy AfterDestroy = EAfterDestroy::None;
@@ -119,6 +157,8 @@ private:
         MapHandle;
     FTSTicker::FDelegateHandle TickerHandle;
     bool EnsureSessions();
+    /** 旧地图与试炼会修改角色库存，只允许未预留的所选角色旅行。 */
+    bool CanUseLegacyCharacter();
     void ClearSessionDelegates();
     void SetState(ERoomFlowState NewState, double Timeout = 0);
     void Fail(const FText& Message, bool bKeepLobby = false);
@@ -137,5 +177,12 @@ private:
     bool Tick(float Delta);
     void OpenLoadMenu();
     void OpenSinglePlayer();
+    /** 复用单人选档检查、地图检查与旅行，普通按钮传空，勘测图按钮传已验证种子。 */
+    void BeginSingleExpedition(TOptional<int32> ChartSeed, FGuid ResumeId = {}, int32 Floor = 1, bool bVeteran = false);
+    /** 校验房主与就绪名单，再携带所选种子进入原有会话更新/服务器旅行链。 */
+    void BeginRoomExpedition(TOptional<int32> ChartSeed, FGuid ResumeId = {}, int32 Floor = 1);
+    bool PrepareDeparture(FGuid ResumeId, int32 Floor, bool bInLobby);
+    /** 更新房间期间若名单已变或旅行失败，先恢复 LAN 公告，再允许玩家重试。 */
+    void ReopenLobby(const FText& Reason);
     void PublishLobby();
 };

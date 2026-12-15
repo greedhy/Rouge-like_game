@@ -48,6 +48,8 @@ protected:
     FGameplayTag CooldownIdentity;
 
 protected:
+    /** 旧怪物直接读取攻击资产；共用 GA 可按当前骨架组合临时参数，不能修改类默认对象。 */
+    virtual bool ReadAttackTuning(const ATelegraphedEnemyCharacter& Actor, FStoneGolemAttackTuning& Out) const;
     // 检查攻击归属，推进锁定、动画、唯一命中窗口与后摇结束。
     virtual void Advance();
     /** 预警、锁定和恢复共用可变速时钟。每一段攻击独立开始。 */

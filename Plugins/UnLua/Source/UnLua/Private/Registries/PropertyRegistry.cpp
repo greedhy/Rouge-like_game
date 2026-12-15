@@ -315,7 +315,9 @@ namespace UnLua
                 METADATA_PARAMS(nullptr, 0)
 #endif
             };
-#if UE_VERSION_NEWER_THAN(5, 2, 1)
+#if !UE_VERSION_OLDER_THAN(5, 8, 0)
+            const auto Property = new FTextProperty(PropertyCollector, NAME_None);
+#elif UE_VERSION_NEWER_THAN(5, 2, 1)
             const auto Property = new FTextProperty(PropertyCollector, "", RF_Transient);
 #else
             const auto Property = new FTextProperty(PropertyCollector, Params);
@@ -401,7 +403,11 @@ namespace UnLua
             };
             const auto StructProperty = new FStructProperty(PropertyCollector, Params);
             StructProperty->Struct = ScriptStruct;
+#if UE_VERSION_OLDER_THAN(5, 8, 0)
             StructProperty->ElementSize = ScriptStruct->PropertiesSize;
+#else
+            StructProperty->SetElementSize(ScriptStruct->GetPropertiesSize());
+#endif
             Property = StructProperty;
 #endif
         }
@@ -409,15 +415,20 @@ namespace UnLua
         {
 #if UE_VERSION_OLDER_THAN(5, 8, 0)
             const auto EnumProperty = new FEnumProperty(PropertyCollector, NAME_None, RF_Transient, 0, CPF_HasGetValueTypeHash, Enum);
+            const auto UnderlyingProperty = new FByteProperty(EnumProperty, TEXT("UnderlyingType"), RF_Transient);
 #else
             const auto EnumProperty = new FEnumProperty(PropertyCollector, NAME_None);
             EnumProperty->SetPropertyFlags(CPF_HasGetValueTypeHash);
             EnumProperty->SetEnum(Enum);
+            const auto UnderlyingProperty = new FByteProperty(EnumProperty, TEXT("UnderlyingType"));
 #endif
-            const auto UnderlyingProperty = new FByteProperty(EnumProperty, TEXT("UnderlyingType"), RF_Transient);
             Property = EnumProperty;
             Property->AddCppProperty(UnderlyingProperty);
+#if UE_VERSION_OLDER_THAN(5, 8, 0)
             Property->ElementSize = UnderlyingProperty->ElementSize;
+#else
+            Property->SetElementSize(UnderlyingProperty->GetElementSize());
+#endif
             Property->PropertyFlags |= CPF_IsPlainOldData | CPF_NoDestructor | CPF_ZeroConstructor;
         }
         else

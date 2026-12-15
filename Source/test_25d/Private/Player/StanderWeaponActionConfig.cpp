@@ -19,6 +19,13 @@ bool UStanderWeaponActionConfig::Validate() const
             return false;
         }
     }
+    if (ParryCounterTimeline && !Events.ContainsByPredicate([](const FStanderWeaponActionEvent& Event)
+        {
+            return Event.Kind == EStanderWeaponActionKind::Guard && Event.Parry.bEnabled;
+        }))
+    {
+        return false;
+    }
     float Previous = -1;
     for (const auto& E : Events)
     {

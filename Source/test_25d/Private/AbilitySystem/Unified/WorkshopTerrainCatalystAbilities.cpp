@@ -125,6 +125,8 @@ UWorkshopStormCatalyst::UWorkshopStormCatalyst()
     ManaCost = 18.f;
     Cooldown = 7.f;
     SpellName = NSLOCTEXT("SkillCards", "StormCatalyst", "雷地借势");
+    SpellUsage = NSLOCTEXT("SkillCards", "StormCatalystUsage",
+                           "先用水纹浅滩接雷沼通电制造自有通电地，再指向附近按技能键；每次脉冲重新查找地块。");
     SpellSummary =
         NSLOCTEXT("SkillCards", "StormCatalystSummary",
                   "每次脉冲在落点 4.2 米内查找最近的同层自有通电地块，并以该地块为中心释放 2.2 米半径的雷击。");
@@ -140,6 +142,8 @@ UWorkshopFrostCatalyst::UWorkshopFrostCatalyst()
     ManaCost = 16.f;
     Cooldown = 7.f;
     SpellName = NSLOCTEXT("SkillCards", "FrostCatalyst", "霜地借势");
+    SpellUsage = NSLOCTEXT("SkillCards", "FrostCatalystUsage",
+                           "先用凝潮冻土制造自有霜地，再指向附近按技能键；以霜地为中心连续施加冻僵与减速。");
     SpellSummary = NSLOCTEXT("SkillCards", "FrostCatalystSummary",
                              "每次脉冲查找落点 4.2 米内最近的同层自有霜地，在地块周围施加冻僵与减速。");
     ConfigureArea(220.f, 0.f, EAbilityElement::Ice,

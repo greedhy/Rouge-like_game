@@ -7,6 +7,7 @@
 #pragma once
 #include "AbilitySystem/Ability/MyDamageGameplayAbility.h"
 #include "Player/StanderWeaponActionConfig.h"
+#include "Player/SwordShieldConfig.h"
 #include "StanderWeaponActionAbility.generated.h"
 class AStanderPlayer;
 class AStanderWeaponProjectile;
@@ -26,17 +27,16 @@ public:
     {
         return TimelineTask;
     }
-    void BufferHandoff(FGameplayTag Input);
+    /** 输入连同方向一起存活到可交接帧。换装、取消或过期时清空。 */
+    void BufferHandoff(FGameplayTag Input, const FVector& Aim);
     bool CanYieldTo(FGameplayTag Destination, bool bDefensive) const;
     void EndForHandoff(bool bContinueCombo);
-    // 在蓝图默认对象上同步动作配置的技能身份标签。
+    // 在编辑器中把动作身份写入蓝图默认值，运行时读取该已保存的标签。
     UFUNCTION(BlueprintCallable, Category = "Weapon Authoring")
     void InitializeActionIdentity();
     // 编辑器中重算蒙太奇长度、标脏并检查长度一致性；非编辑器环境返回失败。
     UFUNCTION(BlueprintCallable, Category = "Weapon Authoring")
     static bool RebuildActionMontage(UAnimMontage* Montage);
-    // 加载完成后同步动作身份。
-    virtual void PostLoad() override;
     // 激活前检查角色状态、配置及伤害依赖，再交给 GAS 检查通用条件。
     virtual bool CanActivateAbility(FGameplayAbilitySpecHandle, const FGameplayAbilityActorInfo*,
                                     const FGameplayTagContainer* = nullptr, const FGameplayTagContainer* = nullptr,
@@ -84,6 +84,16 @@ private:
     /** 动画自然结束或中断都走现有EndAbility收尾。 */
     UFUNCTION()
     void TimelineFinished(bool bInterrupted);
+    /** 只有当前格挡句柄确认弹反后才在下一帧切换动作。 */
+    void QueueParryCounter(FActiveGameplayEffectHandle ConfirmedGuard);
+    void StartParryCounter(FActiveGameplayEffectHandle ConfirmedGuard);
+    /** 反击接触使用原角色配置的蒙太奇源时点，并通过原近战动作结算。 */
+    UFUNCTION()
+    void ParryCounterPosition(float SourcePosition);
+    void ExecuteParryCounter();
+    /** 换段和能力结束共用解绑，避免旧播放任务同步停止后触发结束。 */
+    void CloseTimelineTask();
+    void StopListeningForParry();
     UPROPERTY(Transient)
     TObjectPtr<UAbilityTask_RunTimeline> TimelineTask;
     // 定时读取蒙太奇位置，处理命中或事件窗口，并在失效、打断或结束时收尾。
@@ -97,7 +107,13 @@ private:
     TWeakObjectPtr<AStanderPlayer> Player;
     TArray<TWeakObjectPtr<AStanderWeaponProjectile>> Projectiles;
     FTimerHandle Timer;
+    FTimerHandle ParryCounterTimer;
     FActiveGameplayEffectHandle GuardHandle;
+    TWeakObjectPtr<UGuardParryComponent> ParryObserver;
+    FDelegateHandle ParryListener;
+    UPROPERTY(Transient)
+    FSwordStrike ParryCounterStrike;
+    bool bParryCounterHit = false;
     FVector Forward;
     int32 NextEvent = 0;
     uint8 PreviousMovement = 0;
@@ -108,6 +124,7 @@ private:
     TSet<int32> BlockedMoves;
     float GuardEnds = -1;
     FGameplayTag PendingHandoffInput;
+    FVector PendingHandoffAim = FVector::ZeroVector;
     double PendingHandoffUntil = 0.;
     bool bConfirmedDamage = false;
     bool bEndingForHandoff = false;

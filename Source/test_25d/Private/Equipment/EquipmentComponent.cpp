@@ -18,6 +18,7 @@
 #include "AbilitySystem/MyAttributeSet.h"
 #include "Interface/CombatInterface.h"
 #include "Roguelike/DungeonPlayerCharacter.h"
+#include "Roguelike/DungeonRunDirector.h"
 #include "Net/UnrealNetwork.h"
 #include "Misc/ScopeExit.h"
 #include "Equipment/WeaponSetConfig.h"
@@ -69,7 +70,7 @@ bool UEquipmentComponent::CanMutate(int32 BagRevision, int32 EquipmentRevision) 
     const auto* Bag = Backpack();
     const auto* AbilitySystem = ASC();
     const auto* State = Cast<AMyPlayerState>(GetOwner());
-    if (!State || !State->HasAuthority() || !Bag || bMutating || Bag->bEquipmentMutation ||
+    if (!State || !ADungeonRunDirector::CanChangeInventory(State) || !Bag || bMutating || Bag->bEquipmentMutation ||
         BagRevision != Bag->GetRevision() || EquipmentRevision != Revision || !AbilitySystem ||
         AbilitySystem->GetOwnerActor() != State || !AbilitySystem->GetAvatarActor() ||
         AbilitySystem->GetAvatarActor() != State->GetPawn())

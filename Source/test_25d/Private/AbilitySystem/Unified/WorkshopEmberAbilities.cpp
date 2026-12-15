@@ -50,6 +50,8 @@ UWorkshopEmberDetonation::UWorkshopEmberDetonation()
     ManaCost = 22.f;
     Cooldown = 8.f;
     SpellName = NSLOCTEXT("SkillCards", "EmberDetonation", "灼印迸火");
+    SpellUsage = NSLOCTEXT("SkillCards", "EmberDetonationUsage",
+                           "先用火系使敌人灼热，再指向敌群附近地面按技能键；延迟后以合格敌人为中心爆裂。");
     SpellSummary = NSLOCTEXT("SkillCards", "EmberDetonationSummary", "短暂延迟后以附近最多两名灼热敌人为中心爆裂。");
     ConfigureArea(180.f, 20.f, EAbilityElement::Fire,
                   TEXT("/Game/Assets/Effects/Projectiles/FireExplosion/NS_FireExplosion.NS_FireExplosion"));

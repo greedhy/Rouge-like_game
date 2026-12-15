@@ -1,4 +1,4 @@
-// Fill out your copyright notice in the Description page of Project Settings.
+// 调用链：存档页面确认本机角色 → GameInstance 跨地图保留本次选择 → 营地与游戏模式查询角色。
 
 #pragma once
 
@@ -27,6 +27,10 @@ public:
 
     UPROPERTY()
     int32 LoadSlotIndex = 0;
+
+    /** 本机确认选角后由角色存档赋值，跨地图保留；重新选择失败时失效。 */
+    UPROPERTY(Transient)
+    FGuid SelectedCharacterId;
 
     // Read the selected save rather than retaining a separate mutable profession choice.
     EPlayerProfession GetSelectedProfession() const;

@@ -4,9 +4,13 @@
 #include "UI/ViewModel/MVVM_LoadSlot.h"
 
 #include "Game/MyGameInstance.h"
+#include "Game/LocalCharacterIdentity.h"
+#include "Roguelike/ExpeditionRecovery.h"
+#include "Game/VerifiedLocalSave.h"
 #include "Game/LoadScreenSaveGame.h"
 #include "Game/MyGameModeBase.h"
 #include "Kismet/GameplayStatics.h"
+#include "Misc/MessageDialog.h"
 #include "Online/RoomSubsystem.h"
 #include "UI/HUD/LoadScreenHUD.h"
 #include "GameFramework/PlayerController.h"
@@ -75,6 +79,8 @@ bool UMVVM_LoadScreen::ConfirmNewSlotProfession(EPlayerProfession Profession)
     }
     PendingNewSlot = INDEX_NONE;
     PendingPlayerName.Reset();
+    // 同一槽位刚删除过角色时，不能把旧的待处理提示带给新建职业。
+    LoadSlots[Slot]->ExpeditionLabel.Reset();
     LoadSlots[Slot]->SlotStatus = Taken;
     LoadSlots[Slot]->InitializeSlot();
     SelectSlotButtonPressed(Slot);
@@ -106,12 +112,21 @@ void UMVVM_LoadScreen::SelectSlotButtonPressed(int32 Slot)
     SelectedSlot = LoadSlots[Slot];
 }
 
+// 删除前检查活动中的远征，删除后确认该槽的 JSON、备份和旧格式原档都已清除才重置界面。
 void UMVVM_LoadScreen::DeleteButtonPressed()
 {
     if (IsValid(SelectedSlot))
     {
+        const auto* Profile = Cast<ULoadScreenSaveGame>(
+            FVerifiedLocalSave::LoadGameFromSlot(SelectedSlot->GetLoadSlotName(), SelectedSlot->SlotIndex));
+        FText Failure;
+        if (Profile && !FExpeditionRecovery::IsCharacterFree(Profile->CharacterId, Failure))
+        {
+            FMessageDialog::Open(EAppMsgType::Ok, Failure, NSLOCTEXT("LoadScreen", "ActiveExpedition", "角色仍有远征记录"));
+            return;
+        }
         AMyGameModeBase::DeleteSlot(SelectedSlot->GetLoadSlotName(), SelectedSlot->SlotIndex);
-        if (!UGameplayStatics::DoesSaveGameExist(SelectedSlot->GetLoadSlotName(), SelectedSlot->SlotIndex))
+        if (!FVerifiedLocalSave::DoesSaveGameExist(SelectedSlot->GetLoadSlotName(), SelectedSlot->SlotIndex))
         {
             SelectedSlot->bUnreadable = false;
             SelectedSlot->SlotStatus = Vacant;
@@ -121,40 +136,65 @@ void UMVVM_LoadScreen::DeleteButtonPressed()
     }
 }
 
+// 打开模式选择前，以已持久化的角色身份作为本机营地归属；查看或者选中列表项不会写盘。
 void UMVVM_LoadScreen::PlayButtonPressed()
 {
-    if (!IsValid(SelectedSlot) || SelectedSlot->SlotStatus != Taken || SelectedSlot->bUnreadable ||
-        !UGameplayStatics::DoesSaveGameExist(SelectedSlot->GetLoadSlotName(), SelectedSlot->SlotIndex))
-        return;
-    AMyGameModeBase* MyGameMode = Cast<AMyGameModeBase>(UGameplayStatics::GetGameMode(this));
-    if (!MyGameMode)
-        return;
-    UMyGameInstance* MyGameInstance = Cast<UMyGameInstance>(MyGameMode->GetGameInstance());
+    auto* MyGameInstance = Cast<UMyGameInstance>(UGameplayStatics::GetGameInstance(this));
     if (!MyGameInstance)
+    {
         return;
-    // Mode selection always starts in the configured default map, using that map's entry.
+    }
+    MyGameInstance->SelectedCharacterId.Invalidate();
+    MyGameInstance->LoadSlotName.Reset();
+    MyGameInstance->LoadSlotIndex = 0;
+    auto* MyGameMode = Cast<AMyGameModeBase>(UGameplayStatics::GetGameMode(this));
+    if (!MyGameMode || !IsValid(SelectedSlot) || SelectedSlot->SlotStatus != Taken)
+    {
+        return;
+    }
+    FText Failure;
+    const ULoadScreenSaveGame* Character =
+        FLocalCharacterIdentity::ResolveForPlay(SelectedSlot->GetLoadSlotName(), SelectedSlot->SlotIndex, Failure);
+    if (!Character)
+    {
+        FMessageDialog::Open(EAppMsgType::Ok, Failure, NSLOCTEXT("LoadScreen", "SlotReadFailed", "暂时无法进入游戏"));
+        return;
+    }
+    MyGameInstance->SelectedCharacterId = Character->CharacterId;
     MyGameInstance->PlayerStartTag = MyGameMode->DefaultPlayerStartTag;
     MyGameInstance->LoadSlotName = SelectedSlot->GetLoadSlotName();
     MyGameInstance->LoadSlotIndex = SelectedSlot->SlotIndex;
 
     if (auto* Rooms = MyGameInstance->GetSubsystem<URoomSubsystem>())
     {
-        Rooms->ConfigureSelection(SelectedSlot->GetPlayerName(), MyGameMode->DefaultMap);
+        Rooms->ConfigureSelection(Character->PlayerName, MyGameMode->DefaultMap);
         if (auto* PC = MyGameInstance->GetFirstLocalPlayerController())
+        {
             if (auto* HUD = Cast<ALoadScreenHUD>(PC->GetHUD()))
+            {
                 HUD->ShowModeSelection();
+            }
+        }
     }
 }
 
+// 新建预览允许空槽状态。磁盘已有文件但角色状态异常时仍显示占用，供玩家显式处理故障存档。
 void UMVVM_LoadScreen::LoadData()
 {
     AMyGameModeBase* MyGameMode = Cast<AMyGameModeBase>(UGameplayStatics::GetGameMode(this));
     if (!IsValid(MyGameMode))
+    {
         return;
+    }
     for (const TTuple<int32, UMVVM_LoadSlot*> LoadSlot : LoadSlots)
     {
-        ULoadScreenSaveGame* SaveObject = MyGameMode->GetSaveSlotData(LoadSlot.Value->GetLoadSlotName(), LoadSlot.Key);
-
+        const FString& SlotName = LoadSlot.Value->GetLoadSlotName();
+        const ULoadScreenSaveGame* SaveObject = MyGameMode->GetSaveSlotData(SlotName, LoadSlot.Key);
+        if (SaveObject && SaveObject->SaveSlotStatus != Taken &&
+            FVerifiedLocalSave::DoesSaveGameExist(SlotName, LoadSlot.Key))
+        {
+            SaveObject = nullptr;
+        }
         LoadSlot.Value->ApplySaveData(SaveObject);
     }
 }

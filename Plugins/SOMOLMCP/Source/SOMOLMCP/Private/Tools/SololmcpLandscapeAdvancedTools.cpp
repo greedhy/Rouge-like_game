@@ -16,6 +16,7 @@
 //     ULandscapeSplineControlPoint / ULandscapeSplineSegment APIs.
 
 #include "Tools/SololmcpToolRegistry.h"
+#include "SololmcpEngineCompat.h"
 #include "SololmcpJsonUtils.h"
 #include "SololmcpSchemaBuilder.h"
 #include "SololmcpErrorHelpers.h"
@@ -1203,7 +1204,7 @@ namespace UE::SOMOLMCP
 					// In UE 5.x, ULandscapeSplinesComponent stores segments in a public
 					// UPROPERTY array `Segments` (TArray<TObjectPtr<ULandscapeSplineSegment>>).
 					TArray<UObject*> Inners;
-					GetObjectsWithOuter(Splines, Inners, /*IncludeNestedObjects*/ false);
+					GetObjectsWithOuter(Splines, Inners, SOMOLMCP_DIRECT_OBJECTS);
 					for (UObject* Obj : Inners)
 					{
 						ULandscapeSplineSegment* Seg = Cast<ULandscapeSplineSegment>(Obj);
@@ -1231,7 +1232,7 @@ namespace UE::SOMOLMCP
 				if (Splines)
 				{
 					TArray<UObject*> VerifyInners;
-					GetObjectsWithOuter(Splines, VerifyInners, /*IncludeNestedObjects*/ false);
+					GetObjectsWithOuter(Splines, VerifyInners, SOMOLMCP_DIRECT_OBJECTS);
 					for (UObject* Obj : VerifyInners)
 					{
 						ULandscapeSplineSegment* Seg = Cast<ULandscapeSplineSegment>(Obj);

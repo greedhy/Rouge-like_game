@@ -53,8 +53,8 @@ namespace AbilityActualMageCatalogFrontendTests
         else
         {
             FGameplayAbilitySpec Spec(Row.Base.AbilityClass, 1, INDEX_NONE, F.State);
-            Spec.DynamicAbilityTags.AddTag(FMyGameplayTags::Get().InputTag_DeveloperRecipe);
-            Spec.DynamicAbilityTags.AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
+            Spec.GetDynamicSpecSourceTags().AddTag(FMyGameplayTags::Get().InputTag_DeveloperRecipe);
+            Spec.GetDynamicSpecSourceTags().AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
             F.Handle = F.PlayerASC->GiveAbility(Spec);
         }
         const auto* Spec = F.PlayerASC->FindAbilitySpecFromHandle(F.Handle);
@@ -85,6 +85,16 @@ namespace AbilityActualMageCatalogFrontendTests
         {
             return false;
         }
+        // 检查无视口的权威夹具没有把出站客户端 RPC 作为本地施法执行。
+        FAutomationTestExecutionInfo ExecutionInfo;
+        Test.GetExecutionInfo(ExecutionInfo);
+        Test.TestFalse(TEXT("Server transport never runs a LocalPredicted request on the non-owning server"),
+                       ExecutionInfo.GetEntries().ContainsByPredicate([](const FAutomationExecutionEntry& Entry)
+                       {
+                           return Entry.Event.Type == EAutomationEventType::Warning &&
+                                  Entry.Event.Message.Contains(TEXT("LocalPredicted ability")) &&
+                                  Entry.Event.Message.EndsWith(TEXT("when not local"));
+                       }));
         if (!Ability.IsActive() &&
             Ability.GetNetExecutionPolicy() == EGameplayAbilityNetExecutionPolicy::LocalPredicted)
         {

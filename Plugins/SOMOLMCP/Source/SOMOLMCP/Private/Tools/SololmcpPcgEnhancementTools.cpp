@@ -128,7 +128,7 @@ namespace
 			{
 				if (!InnerGraph) InnerGraph = Cast<UPCGGraph>(Inner);
 				if (!InnerIface) InnerIface = Cast<UPCGGraphInterface>(Inner);
-			}, /*bIncludeNestedObjects=*/false);
+			}, SOMOLMCP_DIRECT_OBJECTS);
 			if (InnerGraph) return InnerGraph;
 			if (InnerIface)
 			{

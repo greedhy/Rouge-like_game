@@ -2,6 +2,7 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
 #include "Character/PlayerCharacter.h"
+#include "Roguelike/ExpeditionDeparture.h"
 #include "Components/CapsuleComponent.h"
 #include "Equipment/EquipmentComponent.h"
 #include "AbilitySystem/MyAbilitySystemComponent.h"
@@ -74,7 +75,8 @@ void APlayerCharacter::PossessedBy(AController* NewController)
         State->GetEquipmentComponent()->ReconcileEffects();
     //AddCharacterAbilities();
 
-    if (AMyGameModeBase* MyGameMode = Cast<AMyGameModeBase>(UGameplayStatics::GetGameMode(this)))
+    if (AMyGameModeBase* MyGameMode = Cast<AMyGameModeBase>(UGameplayStatics::GetGameMode(this));
+        MyGameMode && !ExpeditionDeparture::GetExpeditionId(GetWorld()).IsValid())
     {
         MyGameMode->LoadWorldState(GetWorld());
     }
@@ -158,16 +160,58 @@ void APlayerCharacter::InitAbilityActorInfo()
         }
     }
 }
-// 优先读取旅行进度，否则读取存档；恢复技能与基础属性，再对账装备并恢复旅行资源。
-void APlayerCharacter::LoadProgress()
+// 预留握手先核对所选角色，成功初始化的同一化身不会在 RPC 重送时叠加第二份 GE 或技能。
+bool APlayerCharacter::ApplyExpeditionBuild(ULoadScreenSaveGame& Build, FGuid CharacterId)
 {
+    if (!HasAuthority() || !CharacterId.IsValid() || !ExpeditionDeparture::GetExpeditionId(GetWorld()).IsValid())
+    {
+        return false;
+    }
+    auto* ASC = Cast<UMyAbilitySystemComponent>(AbilitySystemComponent);
+    if (!ASC || ASC->GetAvatarActor() != this || !GetPlayerState<AMyPlayerState>())
+    {
+        return false;
+    }
+    if (AppliedExpeditionCharacter.IsValid())
+    {
+        return AppliedExpeditionCharacter == CharacterId && ASC->bStartupAbilityGiven;
+    }
+    AppliedExpeditionCharacter = CharacterId;
+    LoadProgress(&Build);
+    return ASC->bStartupAbilityGiven;
+}
+
+// 正式出发由握手提供档案投影。其他地图继续优先读取旅行数据，然后回退到所属角色档。
+void APlayerCharacter::LoadProgress(ULoadScreenSaveGame* ExpeditionBuild)
+{
+    // 正式远征的本机/房客等到权威握手再初始化，避免先套用房主存档或双重授予默认技能与 GE。
+    if (!ExpeditionBuild && ExpeditionDeparture::GetExpeditionId(GetWorld()).IsValid())
+    {
+        return;
+    }
     AMyGameModeBase* MyGameMode = Cast<AMyGameModeBase>(UGameplayStatics::GetGameMode(this));
     if (MyGameMode)
     {
         AMyPlayerState* TravelState = GetPlayerState<AMyPlayerState>();
-        const bool bFromTravel = TravelState && TravelState->GetTravelProgress();
-        ULoadScreenSaveGame* SaveData =
-            bFromTravel ? TravelState->GetTravelProgress() : MyGameMode->RetrieveInGameSaveData();
+        const bool bFromTravel = !ExpeditionBuild && TravelState && TravelState->GetTravelProgress();
+        ULoadScreenSaveGame* SaveData = ExpeditionBuild;
+        if (ExpeditionBuild && TravelState)
+        {
+            TravelState->ClearTravelProgress();
+        }
+        else if (bFromTravel)
+        {
+            SaveData = TravelState->GetTravelProgress();
+        }
+        else if (MyGameMode->CanUseLocalCharacterSlot(this))
+        {
+            SaveData = MyGameMode->RetrieveInGameSaveData();
+        }
+        else
+        {
+            // 房客未携带个人旅行快照时沿用该职业的首次初始化，不能读取房主的等级与 GA。
+            SaveData = NewObject<ULoadScreenSaveGame>();
+        }
         if (SaveData == nullptr)
         {
             if (auto* MyASC = Cast<UMyAbilitySystemComponent>(AbilitySystemComponent))
@@ -180,7 +224,13 @@ void APlayerCharacter::LoadProgress()
         // 首次加载授予默认能力；已有进度按存档重建，再补发现新增能力。
         if (SaveData->bFirstTimeLoadIn)
         {
-
+            if (ExpeditionBuild && TravelState)
+            {
+                TravelState->SetLevel(SaveData->PlayerLevel);
+                TravelState->SetXP(SaveData->XP);
+                TravelState->SetAttributePoints(SaveData->AttributePoints);
+                TravelState->SetSpellPoints(SaveData->SpellPoints);
+            }
             InitlizeDefaultAttributes();
             AddCharacterAbilities();
             // Discover learnable level-one abilities on a new save as well as an old save.
@@ -191,9 +241,10 @@ void APlayerCharacter::LoadProgress()
         }
         else
         {
-            if (UMyAbilitySystemComponent* MyASC = Cast<UMyAbilitySystemComponent>(AbilitySystemComponent))
+            UMyAbilitySystemComponent* SavedASC = Cast<UMyAbilitySystemComponent>(AbilitySystemComponent);
+            if (SavedASC && !ExpeditionBuild)
             {
-                MyASC->AddCharacterAbilitiesFromSaveData(SaveData);
+                SavedASC->AddCharacterAbilitiesFromSaveData(SaveData);
             }
 
             if (AMyPlayerState* MyPlayerState = Cast<AMyPlayerState>(GetPlayerState()))
@@ -207,9 +258,15 @@ void APlayerCharacter::LoadProgress()
             UMyAbilitySystemLibrary::InitializeDefaultAttributesFromSaveData(this, AbilitySystemComponent, SaveData);
             // Discover abilities added to the catalog after this save was created.
             // Existing specs (including their rank and equipped slot) remain unchanged.
-            if (UMyAbilitySystemComponent* MyASC = Cast<UMyAbilitySystemComponent>(AbilitySystemComponent))
+            if (SavedASC)
             {
-                MyASC->UpdateAbilityStatuses(SaveData->PlayerLevel);
+                if (ExpeditionBuild)
+                {
+                    // 永久被动开始运行时就能读到正确的属性和点数，装备授予及局内刻印在后续阶段单独重建。
+                    SavedASC->AddCharacterAbilitiesFromSaveData(SaveData);
+                    EnsureUnlistedStartingAbilities();
+                }
+                SavedASC->UpdateAbilityStatuses(SaveData->PlayerLevel);
             }
         }
         if (auto* MyASC = Cast<UMyAbilitySystemComponent>(AbilitySystemComponent))
@@ -390,19 +447,24 @@ void APlayerCharacter::HideMagicCircle_Implementation()
         MyPlayerController->bShowMouseCursor = true;
     }
 }
-// 仅服务器写入检查点进度，并交给游戏模式持久化。
+// 检查点事件可以来自任何队员。只允许本机所选角色将其个人属性交给这个 GameInstance 写盘。
 void APlayerCharacter::SaveProgress_Implementation(const FName& CheckpointTag)
 {
     if (!HasAuthority())
-        return;
-    AMyGameModeBase* MyGameMode = Cast<AMyGameModeBase>(UGameplayStatics::GetGameMode(this));
-    if (MyGameMode)
     {
-        ULoadScreenSaveGame* SaveData = MyGameMode->RetrieveInGameSaveData();
+        return;
+    }
+    AMyGameModeBase* MyGameMode = Cast<AMyGameModeBase>(UGameplayStatics::GetGameMode(this));
+    if (MyGameMode && MyGameMode->CanUseLocalCharacterSlot(this))
+    {
+        TArray<uint8> PreviousBytes;
+        ULoadScreenSaveGame* SaveData = MyGameMode->RetrieveInGameSaveData(&PreviousBytes);
         if (SaveData == nullptr)
+        {
             return;
+        }
         WriteProgressToSaveData(SaveData, CheckpointTag);
-        MyGameMode->SaveInGameProgressData(SaveData);
+        MyGameMode->SaveInGameProgressData(SaveData, PreviousBytes);
     }
 }
 

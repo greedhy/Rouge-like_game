@@ -55,12 +55,15 @@ public:
     bool RequestComboInput(FGameplayTag Input);
     /** 默认剑盾与固有翻滚的数据入口。无对应武器 Spec 时交给普通输入路由。 */
     bool IsWeaponActionInput(UMyAbilitySystemComponent& ASC, FGameplayTag Input) const;
-    void RequestWeaponActionInput(UMyAbilitySystemComponent& ASC, FGameplayTag Input);
+    void RequestWeaponActionInput(UMyAbilitySystemComponent& ASC, FGameplayTag Input,
+                                  const FVector& Aim = FVector::ZeroVector);
+    /** 服务端接受当前段的输入方向；延迟接续须连同此次按键一起保存。 */
+    bool RequestComboInputWithAim(FGameplayTag Input, const FVector& Aim);
     bool IsWeaponHandoffPending() const
     {
         return bWeaponHandoffPending;
     }
-    bool TryWeaponHandoff(UStanderWeaponActionAbility& From, FGameplayTag Input);
+    bool TryWeaponHandoff(UStanderWeaponActionAbility& From, FGameplayTag Input, const FVector& Aim);
     FGameplayAbilitySpecHandle GetPreflightSource(FGameplayAbilitySpecHandle Target) const;
     bool CanStartWeaponStage(FGameplayAbilitySpecHandle Spec, FGameplayTag Action) const;
     int32 DefaultStrikeIndex(FGameplayAbilitySpecHandle Spec) const;
@@ -77,7 +80,7 @@ private:
     FGameplayTag FindNext(FGameplayTag Input) const;
     bool ValidateRules() const;
     bool IsContextCurrent() const;
-    bool StartStage(FGameplayTag Stage);
+    bool StartStage(FGameplayTag Stage, const FVector& Aim);
     FGameplayAbilitySpecHandle ResolveWeaponStage(FGameplayTag Stage) const;
     void ContinueBuffered(uint32 ExpectedSerial);
     void RemoveReadyTags();
@@ -109,6 +112,7 @@ private:
     FGameplayAbilitySpecHandle PreflightStage;
     FGameplayTag CurrentStage;
     FGameplayTag BufferedInput;
+    FVector BufferedAim = FVector::ZeroVector;
     FGameplayTagContainer ReadyTags;
     uint32 WeaponGeneration = 0;
     uint32 Serial = 0;

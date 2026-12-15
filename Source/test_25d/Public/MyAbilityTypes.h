@@ -88,6 +88,10 @@ public:
     TOptional<float> ResolvedHealthDamage;
     /** 只供服务器即时承伤读取。独立于旧随机Debuff的DamageType，不随GE上下文复制。 */
     FGameplayTag DirectDamageType;
+    /** 服务器命中来源的表现信息。Mass 没有攻击 Actor，守关脉冲与普通攻击共用 GE。
+     * 只在本次实际致命的结算中采样；随 HUD/个人战报单独发送已解析结果。 */
+    TWeakObjectPtr<UObject> ExpeditionMassAttackerType;
+    bool bExpeditionGuardianPulse = false;
 
     static FMyGameplayEffectContext* GetMutable(FGameplayEffectContextHandle Context)
     {

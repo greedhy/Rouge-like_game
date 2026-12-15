@@ -294,6 +294,8 @@ bool FUtilityHitReactSourceLost::RunTest(const FString&)
     F.ASC->OnGameplayEffectAppliedDelegateToSelf.Remove(Listener);
     return true;
 }
+// 该夹具通过编辑器的 PIE World 模拟客户端和预测窗口，仅注册到具备该 API 的目标。
+#if WITH_EDITOR
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FUtilityClientListener,
                                  "test_25d.UnifiedGA.Utility.ClientListenerRetainsOriginalAscPermission",
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
@@ -350,4 +352,5 @@ bool FUtilityClientListener::RunTest(const FString&)
     TestTrue(TEXT("Client cancellation unbinds the actual ASC event listener"), !Listener || !Listener->IsBound());
     return true;
 }
+#endif // WITH_EDITOR
 #endif

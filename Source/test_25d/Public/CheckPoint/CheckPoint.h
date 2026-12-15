@@ -1,4 +1,4 @@
-// Fill out your copyright notice in the Description page of Project Settings.
+// 调用链：本机角色触碰地图检查点 → 房主保存世界及个人角色 → 复制已到达状态给其他客户端显示。
 
 #pragma once
 
@@ -30,8 +30,14 @@ public:
     virtual void LoadActor_Implementation() override;
     /* end Save Interface */
 
-    UPROPERTY(BlueprintReadWrite, SaveGame)
+    UPROPERTY(BlueprintReadWrite, SaveGame, ReplicatedUsing = OnRep_Reached)
     bool bReached = false;
+
+    /** 房主登记检查点后，远端仅更新碰撞和材质。 */
+    UFUNCTION()
+    void OnRep_Reached();
+
+    virtual void GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLifetimeProps) const override;
 
     UPROPERTY(EditAnywhere)
     bool bBindOverlapCallback = true;

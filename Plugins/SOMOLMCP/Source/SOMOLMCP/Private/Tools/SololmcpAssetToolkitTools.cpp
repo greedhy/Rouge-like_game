@@ -47,6 +47,9 @@
 #include "ObjectTools.h"
 #include "CollectionManagerModule.h"
 #include "ICollectionManager.h"
+#if ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 6)
+#include "ICollectionContainer.h"
+#endif
 
 // ── Thumbnail ──
 #include "ThumbnailRendering/ThumbnailManager.h"
@@ -92,7 +95,24 @@ namespace UE::SOMOLMCP
 // to a generic message when it is empty.
 namespace
 {
-	inline bool SomolIsValidCollectionName(ICollectionManager& M, const FString& Name, ECollectionShareType::Type Share, FText* OutErr)
+#if ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 6)
+	using FSomolCollectionContainer = ICollectionContainer;
+#else
+	using FSomolCollectionContainer = ICollectionManager;
+#endif
+
+	// The old collection API acted on the project container. Select it explicitly on newer engines.
+	FSomolCollectionContainer& GetProjectCollections()
+	{
+		auto& Manager = FCollectionManagerModule::GetModule().Get();
+#if ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 6)
+		return *Manager.GetProjectCollectionContainer();
+#else
+		return Manager;
+#endif
+	}
+
+	inline bool SomolIsValidCollectionName(FSomolCollectionContainer& M, const FString& Name, ECollectionShareType::Type Share, FText* OutErr)
 	{
 #if ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 5)
 		return M.IsValidCollectionName(Name, Share, OutErr);
@@ -102,7 +122,7 @@ namespace
 #endif
 	}
 
-	inline bool SomolCreateCollection(ICollectionManager& M, FName Name, ECollectionShareType::Type Share, ECollectionStorageMode::Type Mode, FText* OutErr)
+	inline bool SomolCreateCollection(FSomolCollectionContainer& M, FName Name, ECollectionShareType::Type Share, ECollectionStorageMode::Type Mode, FText* OutErr)
 	{
 #if ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 5)
 		return M.CreateCollection(Name, Share, Mode, OutErr);
@@ -112,7 +132,7 @@ namespace
 #endif
 	}
 
-	inline bool SomolSaveCollection(ICollectionManager& M, FName Name, ECollectionShareType::Type Share, FText* OutErr)
+	inline bool SomolSaveCollection(FSomolCollectionContainer& M, FName Name, ECollectionShareType::Type Share, FText* OutErr)
 	{
 #if ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 5)
 		return M.SaveCollection(Name, Share, OutErr);
@@ -122,7 +142,7 @@ namespace
 #endif
 	}
 
-	inline bool SomolAddToCollection(ICollectionManager& M, FName Name, ECollectionShareType::Type Share, TConstArrayView<FSoftObjectPath> Paths, int32* OutNum, FText* OutErr)
+	inline bool SomolAddToCollection(FSomolCollectionContainer& M, FName Name, ECollectionShareType::Type Share, TConstArrayView<FSoftObjectPath> Paths, int32* OutNum, FText* OutErr)
 	{
 #if ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 5)
 		return M.AddToCollection(Name, Share, Paths, OutNum, OutErr);
@@ -132,7 +152,7 @@ namespace
 #endif
 	}
 
-	inline bool SomolRemoveFromCollection(ICollectionManager& M, FName Name, ECollectionShareType::Type Share, TConstArrayView<FSoftObjectPath> Paths, int32* OutNum, FText* OutErr)
+	inline bool SomolRemoveFromCollection(FSomolCollectionContainer& M, FName Name, ECollectionShareType::Type Share, TConstArrayView<FSoftObjectPath> Paths, int32* OutNum, FText* OutErr)
 	{
 #if ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 5)
 		return M.RemoveFromCollection(Name, Share, Paths, OutNum, OutErr);
@@ -4973,7 +4993,7 @@ namespace
 				const ECollectionShareType::Type ShareType = ParseCollectionShareType(Arguments);
 				const ECollectionStorageMode::Type StorageMode = ParseCollectionStorageMode(Arguments);
 				const bool bExecute = GetPromotedExecuteFlag(Arguments);
-				ICollectionManager& CollectionManager = FCollectionManagerModule::GetModule().Get();
+				auto& CollectionManager = GetProjectCollections();
 				const bool bExists = CollectionManager.CollectionExists(CollectionName, ShareType);
 
 				FText ValidationError;
@@ -5078,7 +5098,7 @@ namespace
 					bool bCreateIfMissing = false;
 					Arguments->TryGetBoolField(TEXT("create_if_missing"), bCreateIfMissing);
 					const ECollectionShareType::Type ShareType = ParseCollectionShareType(Arguments);
-					ICollectionManager& CollectionManager = FCollectionManagerModule::GetModule().Get();
+					auto& CollectionManager = GetProjectCollections();
 					const bool bExistsBefore = CollectionManager.CollectionExists(CollectionName, ShareType);
 					const bool bBlockedMissingCollection = !bExistsBefore && !(bIsAdd && bCreateIfMissing);
 					const bool bBlockedMissingAssets = MissingRows.Num() > 0;

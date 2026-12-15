@@ -40,6 +40,8 @@ UWorkshopFrostHarvest::UWorkshopFrostHarvest()
     ManaCost = 14.f;
     Cooldown = 7.f;
     SpellName = NSLOCTEXT("SkillCards", "FrostHarvest", "霜壳回收");
+    SpellUsage = NSLOCTEXT("SkillCards", "FrostHarvestUsage",
+                           "先制造自有霜地，再指向附近按技能键消耗一块霜地换取自身护盾；没有霜地时不获盾。");
     SpellSummary = NSLOCTEXT("SkillCards", "FrostHarvestSummary",
                              "消耗落点 3.6 米内最近的一块自有霜地，获得 40 点护盾，持续 5 秒。");
 
@@ -62,6 +64,8 @@ UWorkshopBogHarvest::UWorkshopBogHarvest()
     ManaCost = 12.f;
     Cooldown = 6.f;
     SpellName = NSLOCTEXT("SkillCards", "BogHarvest", "沼息回收");
+    SpellUsage = NSLOCTEXT("SkillCards", "BogHarvestUsage",
+                           "先用沼蚀毒床制造毒地，再指向附近按技能键消耗一块自有毒地，分次恢复自身生命。");
     SpellSummary = NSLOCTEXT("SkillCards", "BogHarvestSummary",
                              "消耗落点 3.6 米内最近的一块自有毒地，恢复自身生命 3 次，每次 8 点，间隔 0.6 秒。");
 

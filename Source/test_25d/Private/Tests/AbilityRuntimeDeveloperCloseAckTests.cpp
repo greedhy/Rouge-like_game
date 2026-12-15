@@ -106,17 +106,17 @@ bool FRuntimeDeveloperExactFrontendReadiness::RunTest(const FString&)
     Spec->ActiveCount = 1;
     TestFalse(TEXT("An active exact grant cannot be reported idle"), F.Developer->IsPreviewFrontendIdle());
     Spec->ActiveCount = 0;
-    Spec->DynamicAbilityTags.RemoveTag(Slot);
+    Spec->GetDynamicSpecSourceTags().RemoveTag(Slot);
     TestFalse(TEXT("Source identity without its exact developer slot is insufficient"),
               F.Developer->IsPreviewFrontendIdle());
-    Spec->DynamicAbilityTags.AddTag(Slot);
+    Spec->GetDynamicSpecSourceTags().AddTag(Slot);
     Spec->SourceObject = F.Pawn;
     TestFalse(TEXT("An unrelated source cannot impersonate this developer's grant"),
               F.Developer->IsPreviewFrontendIdle());
     Spec->SourceObject = F.Developer;
 
     FGameplayAbilitySpec Duplicate(Row->Base.AbilityClass, 1, INDEX_NONE, F.Developer);
-    Duplicate.DynamicAbilityTags.AddTag(Slot);
+    Duplicate.GetDynamicSpecSourceTags().AddTag(Slot);
     const FGameplayAbilitySpecHandle DuplicateHandle = F.PlayerASC->GiveAbility(Duplicate);
     TestFalse(TEXT("Duplicate owned slots are ambiguous rather than ready"), F.Developer->IsPreviewFrontendIdle());
     F.PlayerASC->ClearAbility(DuplicateHandle);

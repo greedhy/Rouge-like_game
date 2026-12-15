@@ -13,6 +13,7 @@
 #include "AbilitySystem/Unified/WorkshopTerrainCatalystAbilities.h"
 #include "AbilitySystem/Unified/Nodes/AbilityGraphPassThroughNodes.h"
 #include "AbilitySystem/Unified/AbilityNodeExecution.h"
+#include "Boss/BossPatternNode.h"
 #include "AbilitySystem/Unified/Nodes/AbilityBasicNodeExecutions.h"
 #include "AbilitySystem/Unified/Nodes/AbilityLegacyNodeExecution.h"
 #include "AbilitySystem/Unified/Nodes/AbilityCombatNodeExecutions.h"
@@ -287,6 +288,7 @@ void FAbilityNodeRegistry::RegisterBuiltins()
     AbilityCharacterNodes::Register(*this);
     AbilityEnemyActionNodes::Register(*this);
     AbilityEnemySpecialNodes::Register(*this);
+    BossPatternNodes::Register(*this);
     AbilityMovementNodes::Register(*this);
     AbilityGameplayEffectNodes::Register(*this);
 }

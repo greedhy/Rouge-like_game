@@ -16,6 +16,8 @@
 #include "Backpack/WorldPickupComponent.h"
 #include "Player/MyPlayerController.h"
 #include "Player/MyPlayerState.h"
+#include "Roguelike/DungeonRunController.h"
+#include "Roguelike/DungeonRunDirector.h"
 #include "UI/ViewModel/MVVM_InventorySlot.h"
 #include "UI/ViewModel/MVVM_Backpack.h"
 #include "Net/UnrealNetwork.h"
@@ -168,7 +170,7 @@ void UBackpackComponent::ConfigureSpawnedPickupActor(AActor* PickupActor)
 // 先创建并配置携带原实例的掉落物，再清空背包槽并发布更新。
 bool UBackpackComponent::DropWholeStack(int32 SlotIndex, const FVector& SpawnLocation)
 {
-    if (!HasServerAuthority() || bEquipmentMutation)
+    if (!ADungeonRunDirector::CanChangeInventory(GetOwner()) || bEquipmentMutation)
     {
         return false;
     }
@@ -181,6 +183,12 @@ bool UBackpackComponent::DropWholeStack(int32 SlotIndex, const FVector& SpawnLoc
     }
 
     const FInventorySlot StackToDrop = Slots[SlotIndex];
+    const auto* OwnerState = Cast<AMyPlayerState>(GetOwner());
+    const auto* Explorer = OwnerState ? Cast<ADungeonRunController>(OwnerState->GetPlayerController()) : nullptr;
+    if (Explorer && !Explorer->MayDropExpeditionStack(StackToDrop.ItemDefinitionId, StackToDrop.ItemInstanceId, StackToDrop.Quantity))
+    {
+        return false;
+    }
     const FBackpackItemDefEntry* Definition = InventoryModel->FindItemDefinition(StackToDrop.ItemDefinitionId);
     if (!Definition || !Definition->PickupActorClass)
     {
@@ -220,7 +228,7 @@ bool UBackpackComponent::DropWholeStack(int32 SlotIndex, const FVector& SpawnLoc
 // 交换两个有效槽位，保留槽内物品身份和词条。
 bool UBackpackComponent::SwapSlots(int32 IndexA, int32 IndexB)
 {
-    if (!HasServerAuthority() || bEquipmentMutation)
+    if (!ADungeonRunDirector::CanChangeInventory(GetOwner()) || bEquipmentMutation)
     {
         UE_LOG(LogTemp, Warning, TEXT("[BackpackDrag] Server rejected swap %d -> %d: component has no authority."),
                IndexA, IndexB);
@@ -244,7 +252,7 @@ bool UBackpackComponent::SwapSlots(int32 IndexA, int32 IndexB)
 // 验证可使用物品与角色能力系统，施加使用效果成功后扣除一个物品。
 bool UBackpackComponent::TryUseItemForPawn(int32 SlotIndex, APawn* Pawn)
 {
-    if (!HasServerAuthority() || bEquipmentMutation || !IsValid(Pawn))
+    if (!ADungeonRunDirector::CanChangeInventory(GetOwner()) || bEquipmentMutation || !IsValid(Pawn))
     {
         return false;
     }
@@ -286,11 +294,25 @@ bool UBackpackComponent::TryUseItemForPawn(int32 SlotIndex, APawn* Pawn)
         return false;
     }
 
+    const FPrimaryAssetId UsedDefinition = Slots[SlotIndex].ItemDefinitionId;
     const FActiveGameplayEffectHandle AppliedEffect =
         TargetAbilitySystem->ApplyGameplayEffectSpecToSelf(*EffectSpec.Data.Get());
     if (!AppliedEffect.WasSuccessfullyApplied() || !InventoryModel->UseItemAt(SlotIndex))
     {
         return false;
+    }
+
+    if (auto* Explorer = Cast<ADungeonRunController>(Pawn->GetController()))
+    {
+        int64 Remaining = 0;
+        for (const auto& Slot : InventoryModel->GetSlots())
+        {
+            if (Slot.ItemDefinitionId == UsedDefinition)
+            {
+                Remaining += Slot.Quantity;
+            }
+        }
+        Explorer->RecordExpeditionConsumption(UsedDefinition, static_cast<int32>(FMath::Min<int64>(MAX_int32, Remaining)));
     }
 
     SynchronizeReplicatedSlotsFromModel();

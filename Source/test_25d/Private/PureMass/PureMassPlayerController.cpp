@@ -135,11 +135,14 @@ void APureMassPlayerController::PlayerTick(float DeltaTime)
 // 把二维移动输入转换为控制器朝向下的世界移动。
 void APureMassPlayerController::MoveMass(const FInputActionValue& Value)
 {
-    if (IsBlocked(FMyGameplayTags::Get().Player_Block_InputPressed))
+    const FVector2D Axis = Value.Get<FVector2D>();
+    auto* ASC = MassASC();
+    if (Axis.IsNearlyZero() || (ASC && !ASC->RequestOrdinaryMovement()))
+    {
         return;
+    }
     if (APawn* ControlledPawn = GetPawn())
     {
-        const FVector2D Axis = Value.Get<FVector2D>();
         const FRotationMatrix Rotation(FRotator(0, GetControlRotation().Yaw, 0));
         ControlledPawn->AddMovementInput(Rotation.GetUnitAxis(EAxis::X), Axis.Y);
         ControlledPawn->AddMovementInput(Rotation.GetUnitAxis(EAxis::Y), Axis.X);

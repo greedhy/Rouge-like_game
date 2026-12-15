@@ -219,7 +219,7 @@ bool FDungeonPlayerPassiveRevival::RunTest(const FString&)
 {
     DungeonPlayerRunTests::FFixture F;
     FGameplayAbilitySpec PassiveSpec(UDungeonPlayerRunTestPassive::StaticClass(), 2);
-    PassiveSpec.DynamicAbilityTags.AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
+    PassiveSpec.GetDynamicSpecSourceTags().AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
     const auto Passive = F.ASC->GiveAbility(PassiveSpec);
     const auto InactivePassive =
         F.ASC->GiveAbility(FGameplayAbilitySpec(UDungeonPlayerRunTestPassive::StaticClass(), 1));
@@ -247,7 +247,7 @@ bool FDungeonPlayerNoToggleReplay::RunTest(const FString&)
 {
     DungeonPlayerRunTests::FFixture F;
     FGameplayAbilitySpec Spec(UDungeonPlayerRunTestToggle::StaticClass(), 1);
-    Spec.DynamicAbilityTags.AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
+    Spec.GetDynamicSpecSourceTags().AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
     const auto Toggle = F.ASC->GiveAbility(Spec);
     TestTrue(TEXT("Legacy passive-shaped toggle starts"), F.ASC->TryActivateAbility(Toggle));
     F.Pawn->Die(FVector::ZeroVector);
@@ -266,20 +266,20 @@ bool FDungeonPlayerNoUnequippedReplay::RunTest(const FString&)
 {
     DungeonPlayerRunTests::FFixture F;
     FGameplayAbilitySpec Spec(UDungeonPlayerRunTestPassive::StaticClass(), 1);
-    Spec.DynamicAbilityTags.AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
-    Spec.DynamicAbilityTags.AddTag(FMyGameplayTags::Get().InputTag_Passive_1);
+    Spec.GetDynamicSpecSourceTags().AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
+    Spec.GetDynamicSpecSourceTags().AddTag(FMyGameplayTags::Get().InputTag_Passive_1);
     const auto Passive = F.ASC->GiveAbility(Spec);
     TestTrue(TEXT("Equipped passive starts"), F.ASC->TryActivateAbility(Passive));
     F.Pawn->Die(FVector::ZeroVector);
     // Equipping another passive through the existing UI RPC changes this live spec while downed.
     auto* Changed = F.ASC->FindAbilitySpecFromHandle(Passive);
-    Changed->DynamicAbilityTags.RemoveTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
-    Changed->DynamicAbilityTags.RemoveTag(FMyGameplayTags::Get().InputTag_Passive_1);
-    Changed->DynamicAbilityTags.AddTag(FMyGameplayTags::Get().Abilities_Status_Unlocked);
+    Changed->GetDynamicSpecSourceTags().RemoveTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
+    Changed->GetDynamicSpecSourceTags().RemoveTag(FMyGameplayTags::Get().InputTag_Passive_1);
+    Changed->GetDynamicSpecSourceTags().AddTag(FMyGameplayTags::Get().Abilities_Status_Unlocked);
     TestTrue(TEXT("Revival succeeds after loadout change"), F.Pawn->ReviveForDungeon(FVector::ZeroVector));
     TestFalse(TEXT("Unequipped passive is not resurrected"), F.ASC->FindAbilitySpecFromHandle(Passive)->IsActive());
     TestTrue(TEXT("Unequipped skill remains learned"),
-             F.ASC->FindAbilitySpecFromHandle(Passive)->DynamicAbilityTags.HasTagExact(
+             F.ASC->FindAbilitySpecFromHandle(Passive)->GetDynamicSpecSourceTags().HasTagExact(
                  FMyGameplayTags::Get().Abilities_Status_Unlocked));
     return true;
 }

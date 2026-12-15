@@ -144,6 +144,63 @@ bool FElementalLiveDamage::RunTest(const FString&)
     return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FElementalConvertedContactDebuffTest,
+                                 "test_25d.ElementalComposition.ConvertedContactLegacyDebuff",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+/** 改装命中仍执行共享接触，只有具备原 GAS 状态映射的元素能继续使用旧周期伤害。 */
+bool FElementalConvertedContactDebuffTest::RunTest(const FString&)
+{
+    using E = EAbilityElement;
+    using S = EAbilityExposure;
+    const TPair<E, S> Cases[] = {{E::Original, S::Burning}, {E::Water, S::Wet}, {E::Ice, S::Chilled}};
+    for (const auto& Case : Cases)
+    {
+        GraphGameplayExpansionTests::FFixture Fixture;
+        const int32 Entity = Fixture.Spawn(FVector(240.f, 0.f, 0.f));
+        auto* Graph = NewObject<UAbilityGraphDefinition>(Fixture.World);
+        Graph->SchemaVersion = 2;
+        Graph->CompatibilityProfile = TEXT("UnifiedV2");
+        auto* Query = NewObject<UAbilityQueryNodeConfig>(Graph);
+        Query->Query.Radius = 350.f;
+        Query->Query.MaxTargets = 1;
+        Graph->EntryNodeId = Fixture.Add(*Graph, TEXT("Query.Shape"), Query);
+        auto* Damage = NewObject<UAbilityInputDamageNodeConfig>(Graph);
+        Damage->ElementOverride = Case.Key;
+        const auto Contact = Fixture.Add(*Graph, TEXT("Effect.InputDamage"), Damage);
+        Graph->Edges.Add({Graph->EntryNodeId, Contact, TEXT("TargetFound")});
+        FString Error;
+        auto Input = Fixture.MakeInput(Entity, Error);
+        Input.LiveTargetToken.Reset();
+        Input.DamageParams.DebuffChance = 100.f;
+        Input.DamageParams.DebuffDamage = 6.f;
+        Input.DamageParams.DebuffFrequency = .5f;
+        Input.DamageParams.DebuffDuration = 3.f;
+        auto* Run = NewObject<UAbilityGraphInstance>(Fixture.World);
+        if (!TestTrue(TEXT("The real converted contact graph starts"),
+                      Run->StartWithInput(Graph, Input, {}, Fixture.Registry(), Error)))
+        {
+            AddError(Error);
+            return false;
+        }
+        Run->Advance(.01f);
+        TestTrue(TEXT("The primary contact dealt damage and applied its expected exposure"),
+                 Fixture.Mass->GetElementalExposure(Entity) == Case.Value && Fixture.Health(Entity) == 160.f);
+        const auto& Manager = Fixture.World->GetSubsystem<UMassEntitySubsystem>()->GetEntityManager();
+        const auto& Fragment = Manager.GetFragmentDataChecked<FPureMassFragment>(Fixture.Mass->GetEntity(Entity));
+        if (Case.Key == E::Original)
+        {
+            TestEqual(TEXT("Unconverted fire still applies its legacy periodic damage"), Fragment.StatusDPS, 12.f);
+        }
+        else
+        {
+            TestEqual(TEXT("Water and ice conversion do not inherit periodic fire damage"), Fragment.StatusDPS, 0.f);
+            TestEqual(TEXT("No legacy status duration was started on the converted contact"), Fragment.StatusRemaining, 0.f);
+        }
+    }
+    return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FElementalWorkshopComposition, "test_25d.ElementalComposition.FiniteModuleToRealCast",
                                  EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
 bool FElementalWorkshopComposition::RunTest(const FString&)

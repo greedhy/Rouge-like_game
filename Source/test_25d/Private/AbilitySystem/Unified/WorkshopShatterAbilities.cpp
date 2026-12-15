@@ -83,6 +83,8 @@ UWorkshopIceShatter::UWorkshopIceShatter()
     ManaCost = 18.f;
     Cooldown = 7.f;
     SpellName = NSLOCTEXT("SkillCards", "IceShatter", "狭线裂霜");
+    SpellUsage = NSLOCTEXT("SkillCards", "IceShatterUsage",
+                           "先将敌人冻结，再沿敌人的方向按技能键；只有实际造成伤害才会消耗冻结状态。");
     SpellSummary = NSLOCTEXT("SkillCards", "IceShatterSummary", "沿准星击裂冻结敌人，实际命中后消耗冻结。");
 
     const auto& Initializer = FObjectInitializer::Get();

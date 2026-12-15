@@ -7,6 +7,9 @@
 #include "Kismet/GameplayStatics.h"
 #include "test_25d/test_25d.h"
 #include "AbilitySystemComponent.h"
+#include "AbilitySystem/MyAbilitySystemComponent.h"
+#include "NiagaraSystem.h"
+#include "Misc/App.h"
 #include "AbilitySystem/MyAbilitySystemLibrary.h"
 #include "AbilitySystem/Defense/PerfectDodgeComponent.h"
 #include "Interface/CombatInterface.h"
@@ -15,6 +18,20 @@
 #include "GameFramework/Pawn.h"
 #include "AbilitySystem/Unified/AbilityProjectileMotion.h"
 #include "Net/UnrealNetwork.h"
+
+namespace
+{
+    /** 两种远征转换复用已制作的涟漪、霜刃与冰击。所有客户端从同一个小枚举解析本机资源。 */
+    FSoftObjectPath BoltSystem(EAbilityElement Element, bool bImpact)
+    {
+        if (Element == EAbilityElement::Water)
+        {
+            return FSoftObjectPath(TEXT("/Game/Art/CompositionEffects/NS_Ripple_Ring.NS_Ripple_Ring"));
+        }
+        return FSoftObjectPath(bImpact ? TEXT("/Game/Art/CompositionEffects/NS_Frost_Impact.NS_Frost_Impact") :
+                                        TEXT("/Game/Art/CompositionEffects/NS_FrostFan_Projectile.NS_FrostFan_Projectile"));
+    }
+}
 
 AMyProjectile::AMyProjectile()
 {
@@ -49,6 +66,10 @@ void AMyProjectile::BeginPlay()
     SetReplicateMovement(true);
     Sphere->OnComponentBeginOverlap.AddDynamic(this, &AMyProjectile::OnSphereOverlap);
     LoopingSoundComponent = UGameplayStatics::SpawnSoundAttached(LoopingSound, GetRootComponent());
+    if (BoltVisual != EAbilityElement::Original)
+    {
+        RefreshBoltFlightVisual();
+    }
     if (!HasAuthority() && (bGraphDeliveryManaged || GraphDeliveryCollisionRadius > 0.f))
     {
         OnRep_GraphDeliveryManaged();
@@ -60,6 +81,42 @@ void AMyProjectile::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& OutLif
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
     DOREPLIFETIME(AMyProjectile, bGraphDeliveryManaged);
     DOREPLIFETIME(AMyProjectile, GraphDeliveryCollisionRadius);
+    DOREPLIFETIME(AMyProjectile, BoltVisual);
+}
+
+void AMyProjectile::SetBoltVisual(EAbilityElement Element)
+{
+    // 创建托管弹体后、第一次复制和 BeginPlay 之前写入。
+    if (HasAuthority() && (Element == EAbilityElement::Water || Element == EAbilityElement::Ice))
+    {
+        BoltVisual = Element;
+    }
+}
+
+void AMyProjectile::RefreshBoltFlightVisual()
+{
+    if (GetNetMode() == NM_DedicatedServer || !FApp::CanEverRender())
+    {
+        return;
+    }
+    TInlineComponentArray<UNiagaraComponent*> Systems(this);
+    for (auto* Component : Systems)
+    {
+        const auto* Template = Cast<UNiagaraComponent>(Component->GetArchetype());
+        auto* DefaultSystem = Template ? Template->GetAsset() : nullptr;
+        if (!DefaultSystem || !DefaultSystem->GetOutermost()->GetName().StartsWith(TEXT("/Game/Assets/Effects/Projectiles/FireBolt/")))
+        {
+            continue;
+        }
+        auto* Visual = BoltVisual == EAbilityElement::Original ? DefaultSystem :
+                       Cast<UNiagaraSystem>(BoltSystem(BoltVisual, false).TryLoad());
+        if (Visual && Visual != Component->GetAsset())
+        {
+            // 同一个组件跟随真实轨迹。初始复制通知和 BeginPlay 都可调用，已替换的组件自动跳过。
+            Component->SetAsset(Visual);
+            Component->Activate(true);
+        }
+    }
 }
 
 void AMyProjectile::OnRep_GraphDeliveryManaged()
@@ -110,7 +167,10 @@ void AMyProjectile::OnHit()
 {
     UGameplayStatics::PlaySoundAtLocation(this, ImpactSound, GetActorLocation(),
                                           FRotator::ZeroRotator);                           //在当前Actor位置播放声音
-    UNiagaraFunctionLibrary::SpawnSystemAtLocation(this, ImpactEffect, GetActorLocation()); //在当前Actor位置生成特效
+    if (BoltVisual == EAbilityElement::Original)
+    {
+        UNiagaraFunctionLibrary::SpawnSystemAtLocation(this, ImpactEffect, GetActorLocation());
+    }
     if (LoopingSoundComponent)
     {
         LoopingSoundComponent->Stop();             //停止循环声音
@@ -341,6 +401,14 @@ void AMyProjectile::ShowGraphDeliveryImpact()
 
 void AMyProjectile::PlayGraphDeliveryImpactAt(FVector Location, bool bTerminal)
 {
+    if (BoltVisual != EAbilityElement::Original && HasAuthority() && ExecutionSource.IsSet())
+    {
+        // 只有权威投递确认接触或阻挡才广播位置。复用长期存在的来源 ASC，近距离弹体即发即灭也能看见。
+        if (auto* ASC = Cast<UMyAbilitySystemComponent>(ExecutionSource->ASC.Get()))
+        {
+            ASC->MulticastPlayElementPulse(BoltSystem(BoltVisual, true), Location, 110.f);
+        }
+    }
     if (bTerminal)
     {
         Sphere->SetCollisionEnabled(ECollisionEnabled::NoCollision);
@@ -356,7 +424,10 @@ void AMyProjectile::PlayGraphDeliveryImpactAt(FVector Location, bool bTerminal)
 void AMyProjectile::MulticastGraphDeliveryImpact_Implementation(FVector Location)
 {
     UGameplayStatics::PlaySoundAtLocation(this, ImpactSound, Location, FRotator::ZeroRotator);
-    UNiagaraFunctionLibrary::SpawnSystemAtLocation(this, ImpactEffect, Location);
+    if (BoltVisual == EAbilityElement::Original)
+    {
+        UNiagaraFunctionLibrary::SpawnSystemAtLocation(this, ImpactEffect, Location);
+    }
 }
 
 void AMyProjectile::SetGraphDeliveryIgnoredTargets(const TArray<FAbilityTargetToken>& Targets)
@@ -449,6 +520,12 @@ bool AMyProjectile::TryReflectFrom(const FAbilitySourceToken& Defender)
         ProjectileMovement->SetComponentTickEnabled(true);
     }
     DamageApplied.Clear();
+    if (BoltVisual != EAbilityElement::Original)
+    {
+        // 弹反切断原图，返程沿用弹体原生伤害；同步回到同一蓝图配置的原始外观。
+        BoltVisual = EAbilityElement::Original;
+        RefreshBoltFlightVisual();
+    }
     OnParrySourceTransferred(PreviousSource);
     SetExecutionSourceToken(Defender);
     DamageEffectParams.WorldContextObject = NewSource;

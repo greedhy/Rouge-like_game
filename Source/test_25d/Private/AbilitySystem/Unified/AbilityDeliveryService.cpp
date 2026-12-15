@@ -110,6 +110,7 @@ bool UAbilityDeliveryInstance::Begin(const FAbilityDeliveryRequest& Request, FSt
     }
     bStarted = true;
     Projectile = Shot;
+    Shot->SetBoltVisual(RetainedSettings.BoltVisual);
     const TWeakObjectPtr<UAbilityDeliveryInstance> Weak(this);
     Shot->SetGraphDeliveryHandlers(
         [Weak](const FAbilityTargetToken& Target, FVector Position, FVector Direction)

@@ -44,8 +44,8 @@ bool FActualNovaZeroEditPreview::RunTest(const FString&)
         else
         {
             FGameplayAbilitySpec Spec(Row->Base.AbilityClass, 1, INDEX_NONE, F.State);
-            Spec.DynamicAbilityTags.AddTag(Slot);
-            Spec.DynamicAbilityTags.AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
+            Spec.GetDynamicSpecSourceTags().AddTag(Slot);
+            Spec.GetDynamicSpecSourceTags().AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
             F.Handle = F.PlayerASC->GiveAbility(Spec);
         }
         auto* Spec = F.PlayerASC->FindAbilitySpecFromHandle(F.Handle);

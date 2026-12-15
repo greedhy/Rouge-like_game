@@ -5,6 +5,8 @@
  * 说明：上面的箭头描述控制流；目标委托、Tick、RepNotify 是后续回调入口，不是同一帧连续调用栈。
  */
 #include "AbilitySystem/Batch6/Batch6Petrify.h"
+#include "AbilitySystem/Data/AbilityTagRelationshipMapping.h"
+#include "AbilitySystem/MyAbilitySystemComponent.h"
 #include "PureMass/PureMassAbility.h"
 #include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
@@ -49,12 +51,18 @@ bool UBatch6PetrifyComponent::Apply(float Duration, UMaterialInterface* Material
     {
         FGameplayEffectSpec Spec(GetDefault<UBatch6PetrifyEffect>(), ASC->MakeEffectContext(), 1.f);
         Spec.DynamicGrantedTags.AddTag(FMyGameplayTags::Get().Debuff_Stun);
+        Spec.DynamicGrantedTags.AddTag(CombatActionTags::Petrified);
         ControlHandle = ASC->ApplyGameplayEffectSpecToSelf(Spec);
         if (!ControlHandle.IsValid())
             return false;
         ASC->OnAnyGameplayEffectRemovedDelegate().RemoveAll(this);
         ASC->OnAnyGameplayEffectRemovedDelegate().AddUObject(this, &UBatch6PetrifyComponent::OnControlRemoved);
-        ASC->CancelAllAbilities();
+        // 石化和眩晕随同一 GE 回收。未配置关系资产的旧 ASC 仍执行原有的石化取消。
+        const auto* ProjectASC = Cast<UMyAbilitySystemComponent>(ASC);
+        if (!ProjectASC || !ProjectASC->TagRelationshipMapping)
+        {
+            ASC->CancelAllAbilities();
+        }
         Enemy->GetCharacterMovement()->StopMovementImmediately();
     }
     Lease = Enemy->GetDungeonPoolLease();

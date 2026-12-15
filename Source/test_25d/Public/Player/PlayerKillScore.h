@@ -28,6 +28,17 @@ struct FPlayerKillScore
     bool operator==(const FPlayerKillScore&) const = default;
 };
 
+/** 服务器安全点保存每间房的两种击杀计数，并独立保留走廊或之前楼层计入的总数。 */
+USTRUCT()
+struct FPlayerKillCheckpoint
+{
+    GENERATED_BODY()
+    UPROPERTY()
+    FIntPoint World = FIntPoint::ZeroValue;
+    UPROPERTY()
+    TMap<FName, FIntPoint> Rooms;
+};
+
 namespace PlayerKillScore
 {
     /** 将已确认的单次死亡记给同世界的玩家来源。世界伤害和敌方 AI 没有玩家身份。 */

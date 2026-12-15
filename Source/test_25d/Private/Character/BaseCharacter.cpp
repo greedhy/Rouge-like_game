@@ -7,6 +7,9 @@
 
 #include "MyGameplayTags.h"
 #include "AbilitySystem/MyAbilitySystemComponent.h"
+#include "AbilitySystem/MyAbilitySystemLibrary.h"
+#include "AbilitySystem/Data/AbilityInfo.h"
+#include "AbilitySystem/Ability/MyGameplayAbility.h"
 #include "AbilitySystem/Debuff/DebuffNiagaraComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Kismet/GameplayStatics.h"
@@ -16,10 +19,11 @@
 #include "AbilitySystem/Passive/PassiveNiagaraComponent.h"
 #include "Terrain/TerrainStatusComponent.h"
 #include "Combat/BloodFXComponent.h"
+#include "CharacterSkeletalMeshComponent.h"
 
-// Sets default values
-// 初始化碰撞、武器挂点、地形与状态特效组件。
-ABaseCharacter::ABaseCharacter()
+// 沿用 ACharacter 的网格子对象名称。没有骨骼资源时仍保留武器配置的挂点，供资源就绪后使用。
+ABaseCharacter::ABaseCharacter(const FObjectInitializer& ObjectInitializer)
+    : Super(ObjectInitializer.SetDefaultSubobjectClass<UCharacterSkeletalMeshComponent>(ACharacter::MeshComponentName))
 {
     PrimaryActorTick.bCanEverTick = true;
     TerrainStatus = CreateDefaultSubobject<UTerrainStatusComponent>(TEXT("TerrainStatus"));
@@ -32,7 +36,7 @@ ABaseCharacter::ABaseCharacter()
     GetMesh()->SetCollisionResponseToChannel(ECC_Projectile, ECR_Overlap);
     GetMesh()->SetGenerateOverlapEvents(true);
 
-    Weapon = CreateDefaultSubobject<USkeletalMeshComponent>("Weapon");
+    Weapon = CreateDefaultSubobject<UCharacterSkeletalMeshComponent>(TEXT("Weapon"));
     Weapon->SetupAttachment(GetMesh(), FName("WeaponHandSocket"));
     Weapon->SetCollisionEnabled(ECollisionEnabled::NoCollision);
 
@@ -171,6 +175,10 @@ void ABaseCharacter::MulticastHandleDeath_Implementation(const FVector& DeathImp
     Dissolve();
 
     bDead = true;
+    if (auto* ASC = Cast<UMyAbilitySystemComponent>(AbilitySystemComponent); ASC && ASC->GetAvatarActor() == this)
+    {
+        ASC->HandleCombatDeath();
+    }
     BurnDebuffComponent->Deactivate();
     StunDebuffComponent->Deactivate();
     FOnDeath.Broadcast(this);
@@ -294,6 +302,36 @@ void ABaseCharacter::EnsureIntrinsicCharacterAbilities()
             ASC->EnsureIntrinsicStartupAbilities(StartupAbility);
         }
     }
+}
+
+void ABaseCharacter::EnsureUnlistedStartingAbilities()
+{
+    auto* ASC = Cast<UMyAbilitySystemComponent>(AbilitySystemComponent);
+    const auto* Catalog = UMyAbilitySystemLibrary::GetAbilityInfo(this);
+    if (!HasAuthority() || !ASC || !Catalog)
+    {
+        return;
+    }
+    const auto UnlistedAndMissing = [&](const TSubclassOf<UGameplayAbility>& AbilityClass)
+    {
+        if (!AbilityClass || ASC->FindAbilitySpecFromClass(AbilityClass))
+        {
+            return false;
+        }
+        const auto* Ability = Cast<UMyGameplayAbility>(AbilityClass.GetDefaultObject());
+        if (Ability && (Ability->IsIntrinsicAbility() || Ability->IsEquipmentGrantedOnly()))
+        {
+            return false;
+        }
+        const FGameplayTag Identity = ASC->GetAbilityTagFromSpec(FGameplayAbilitySpec(AbilityClass, 1));
+        return !Catalog->FindAbilityInfoForTag(Identity).Ability;
+    };
+    const auto Active = StartupAbility.FilterByPredicate(UnlistedAndMissing);
+    if (!Active.IsEmpty())
+    {
+        ASC->AddCharacterAbilities(Active);
+    }
+    ASC->AddCharacterPassiveAbilities(StartupPassiveAbility.FilterByPredicate(UnlistedAndMissing));
 }
 
 // 为角色和武器创建动态材质，再交由蓝图时间线推进溶解。

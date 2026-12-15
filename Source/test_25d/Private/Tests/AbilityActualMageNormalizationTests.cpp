@@ -3,6 +3,7 @@
 #include "Misc/AutomationTest.h"
 #include "AbilitySystem/Data/AbilityInfo.h"
 #include "AbilitySystem/Unified/UnifiedGraphAbility.h"
+#include "AbilitySystem/Unified/WorkshopUtilityAbilities.h"
 #include "AbilitySystem/Unified/AbilityAuthoredGraphFineCompiler.h"
 #include "AbilitySystem/Unified/AbilityGraphDefinition.h"
 #include "AbilitySystem/Unified/AbilityRuntimeRecipe.h"
@@ -27,7 +28,8 @@ bool FActualMageNineNormalizationProof::RunTest(const FString&)
         for (const auto& Row : Catalog->AbilityInformation)
         {
             if (Row.RequiredProfession == EPlayerProfession::Mage && Row.Ability &&
-                Row.Ability->IsChildOf(UUnifiedGraphAbility::StaticClass()))
+                Row.Ability->IsChildOf(UUnifiedGraphAbility::StaticClass()) &&
+                !Row.Ability->IsChildOf(UWorkshopUtilityAbility::StaticClass()))
             {
                 Classes.Add(Row.Ability.Get());
             }

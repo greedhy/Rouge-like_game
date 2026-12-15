@@ -4,6 +4,7 @@
 
 #include "CoreMinimal.h"
 #include "AbilitySystem/Unified/AbilityDamageService.h"
+#include "AbilitySystem/Unified/AbilityElementalExposure.h"
 #include "AbilitySystem/Unified/AbilityNodeInput.h"
 #include "Components/SceneComponent.h"
 #include "AbilitySystem/Unified/AbilityProjectileMotion.h"
@@ -56,6 +57,8 @@ struct TEST_25D_API FAbilityDeliverySettings
     TSubclassOf<AMyProjectile> ProjectileClass;
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
     EAbilityDeliveryFlightProfile FlightProfile = EAbilityDeliveryFlightProfile::Explicit;
+    /** 运行期派生值。在同一次图里每段弹跳共享原施法的表现选择。 */
+    EAbilityElement BoltVisual = EAbilityElement::Original;
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
     EAbilityDeliveryContactProfile ContactProfile = EAbilityDeliveryContactProfile::Unified;
     UPROPERTY(EditAnywhere, BlueprintReadWrite)

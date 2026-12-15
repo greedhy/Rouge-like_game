@@ -160,7 +160,8 @@ bool UStanderComboComponent::IsWeaponActionInput(UMyAbilitySystemComponent& ASC,
             Target->Ability->IsA<UPerfectDodgeAbility>());
 }
 
-void UStanderComboComponent::RequestWeaponActionInput(UMyAbilitySystemComponent& ASC, FGameplayTag Input)
+void UStanderComboComponent::RequestWeaponActionInput(UMyAbilitySystemComponent& ASC, FGameplayTag Input,
+                                                     const FVector& Aim)
 {
     auto* Avatar = Cast<AStanderPlayer>(GetOwner());
     if (!Avatar || !Avatar->HasAuthority() ||
@@ -179,20 +180,20 @@ void UStanderComboComponent::RequestWeaponActionInput(UMyAbilitySystemComponent&
     }
     if (auto* Current = Cast<UStanderWeaponActionAbility>(ASC.GetAnimatingAbility()); IsSwordShield(Current))
     {
-        Current->BufferHandoff(Input);
+        Current->BufferHandoff(Input, Aim);
         if (IsComboInput(ASC, Input) && ActiveSpec.IsValid())
         {
-            RequestComboInput(Input);
+            RequestComboInputWithAim(Input, Aim);
         }
         return;
     }
     if (IsComboInput(ASC, Input))
     {
-        RequestComboInput(Input);
+        RequestComboInputWithAim(Input, Aim);
     }
     else if (!Spec->IsActive())
     {
-        ASC.TryActivateAbility(Spec->Handle, false);
+        ASC.TryActivateStanderAction(Spec->Handle, Aim);
     }
 }
 
@@ -201,7 +202,8 @@ FGameplayAbilitySpecHandle UStanderComboComponent::GetPreflightSource(FGameplayA
     return Target == PreflightTarget ? PreflightSource : FGameplayAbilitySpecHandle();
 }
 
-bool UStanderComboComponent::TryWeaponHandoff(UStanderWeaponActionAbility& From, FGameplayTag Input)
+bool UStanderComboComponent::TryWeaponHandoff(UStanderWeaponActionAbility& From, FGameplayTag Input,
+                                            const FVector& Aim)
 {
     auto* Avatar = Cast<AStanderPlayer>(GetOwner());
     auto* ASC = Avatar ? Cast<UMyAbilitySystemComponent>(Avatar->GetAbilitySystemComponent()) : nullptr;
@@ -258,14 +260,18 @@ bool UStanderComboComponent::TryWeaponHandoff(UStanderWeaponActionAbility& From,
     if (bAdvanceStage)
     {
         BufferedInput = {};
+        BufferedAim = FVector::ZeroVector;
     }
+    // EndForHandoff 会清空原动作缓存，先复制这次输入的方向供下一帧使用。
+    const FVector HandoffAim = Aim;
     From.EndForHandoff(bAdvanceStage);
     bWeaponHandoffPending = true;
     const uint32 ExpectedSerial = Serial;
     const TWeakObjectPtr<UStanderComboComponent> WeakThis(this);
     const TWeakObjectPtr<UMyAbilitySystemComponent> WeakASC(ASC);
     GetWorld()->GetTimerManager().SetTimerForNextTick([WeakThis, WeakASC, HandoffSource, ExpectedSerial, Generation,
-                                                      Input, Destination, HandoffStage, bComboInput, FromHandle]()
+                                                      Input, Destination, HandoffStage, bComboInput, FromHandle,
+                                                      HandoffAim]()
     {
         auto* Combo = WeakThis.Get();
         if (Combo)
@@ -287,7 +293,7 @@ bool UStanderComboComponent::TryWeaponHandoff(UStanderWeaponActionAbility& From,
         {
             if (Combo->ResolveWeaponStage(HandoffStage) == Destination)
             {
-                Combo->StartStage(HandoffStage);
+                Combo->StartStage(HandoffStage, HandoffAim);
             }
         }
         else
@@ -299,11 +305,11 @@ bool UStanderComboComponent::TryWeaponHandoff(UStanderWeaponActionAbility& From,
             }
             if (bComboInput)
             {
-                Combo->RequestComboInput(Input);
+                Combo->RequestComboInputWithAim(Input, HandoffAim);
             }
             else
             {
-                CurrentASC->TryActivateAbility(Destination, false);
+                CurrentASC->TryActivateStanderAction(Destination, HandoffAim);
             }
         }
     });
@@ -346,18 +352,30 @@ bool UStanderComboComponent::RequestComboInput(FGameplayTag Input)
 {
     auto* Player = Cast<AStanderPlayer>(GetOwner());
     auto* ASC = Player ? Cast<UMyAbilitySystemComponent>(Player->GetAbilitySystemComponent()) : nullptr;
-    if (!Player || !ASC || !IsComboInput(*ASC, Input) || !ValidateRules())
+    if (!Player || !ASC)
     {
         return false;
     }
     if (!Player->HasAuthority())
     {
-        if (!Player->IsLocallyControlled())
+        if (!Player->IsLocallyControlled() || !IsComboInput(*ASC, Input) || !ValidateRules())
         {
             return false;
         }
-        ASC->ServerStanderComboInput(Player, Input);
+        ASC->ServerStanderActionInput(Player, Input, ASC->ReadLocalStanderAim(), {});
         return true;
+    }
+    return RequestComboInputWithAim(Input, FVector::ZeroVector);
+}
+
+bool UStanderComboComponent::RequestComboInputWithAim(FGameplayTag Input, const FVector& Aim)
+{
+    auto* Player = Cast<AStanderPlayer>(GetOwner());
+    auto* ASC = Player ? Cast<UMyAbilitySystemComponent>(Player->GetAbilitySystemComponent()) : nullptr;
+    if (!Player || !Player->HasAuthority() || !ASC || !IsComboInput(*ASC, Input) || !ValidateRules() ||
+        ASC->HasMatchingGameplayTag(FMyGameplayTags::Get().Player_Block_InputPressed))
+    {
+        return false;
     }
     if (CurrentStage.IsValid() && (!IsContextCurrent() || (!ActiveSpec.IsValid() && Now() > ReadyUntil)))
     {
@@ -372,6 +390,7 @@ bool UStanderComboComponent::RequestComboInput(FGameplayTag Input)
         if (bOpen && !BufferedInput.IsValid() && FindNext(Input).IsValid())
         {
             BufferedInput = Input;
+            BufferedAim = Aim;
             return true;
         }
         return false;
@@ -381,7 +400,7 @@ bool UStanderComboComponent::RequestComboInput(FGameplayTag Input)
         const FGameplayTag Next = FindNext(Input);
         if (Next.IsValid())
         {
-            return StartStage(Next);
+            return StartStage(Next, Aim);
         }
         return false;
     }
@@ -396,11 +415,11 @@ bool UStanderComboComponent::RequestComboInput(FGameplayTag Input)
     EntrySpec = ResolveEntry(*ASC);
     const auto* Equipment = FindEquipment(*ASC);
     WeaponGeneration = Equipment ? Equipment->GetWeaponGeneration() : 0;
-    return StartStage(EntryStage);
+    return StartStage(EntryStage, Aim);
 }
 
 // 只解析本武器组的精确动作身份。ASC 提交阶段时仍执行原 GA 的 CanActivate 和 Commit。
-bool UStanderComboComponent::StartStage(FGameplayTag Stage)
+bool UStanderComboComponent::StartStage(FGameplayTag Stage, const FVector& Aim)
 {
     auto* ASC = BoundASC.Get();
     const auto* Row = FindStage(Stage);
@@ -429,8 +448,9 @@ bool UStanderComboComponent::StartStage(FGameplayTag Stage)
     ActiveSpec = Selected;
     CurrentStage = Stage;
     BufferedInput = {};
+    BufferedAim = FVector::ZeroVector;
     bOpen = false;
-    const bool bActivated = Selected.IsValid() && ASC->TryActivateAbility(Selected, false);
+    const bool bActivated = Selected.IsValid() && ASC->TryActivateStanderAction(Selected, Aim);
     if (!bActivated)
     {
         ResetCombo();
@@ -544,8 +564,10 @@ void UStanderComboComponent::ContinueBuffered(uint32 ExpectedSerial)
     if (Serial == ExpectedSerial && BufferedInput.IsValid())
     {
         const auto Input = BufferedInput;
+        const FVector Aim = BufferedAim;
         BufferedInput = {};
-        RequestComboInput(Input);
+        BufferedAim = FVector::ZeroVector;
+        RequestComboInputWithAim(Input, Aim);
     }
 }
 
@@ -598,6 +620,7 @@ void UStanderComboComponent::ResetCombo()
     EntrySpec = {};
     CurrentStage = {};
     BufferedInput = {};
+    BufferedAim = FVector::ZeroVector;
     ReadyUntil = 0.;
     bOpen = false;
 }

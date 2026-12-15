@@ -73,6 +73,9 @@ struct TEST_25D_API FAbilityRuntimeRecipeContribution
      */
     UPROPERTY()
     bool bOrderedWorkshopEdit = false;
+    /** 独立的临时追加层。普通来源在其之前编译，撤销此层时不留下其他来源依赖。 */
+    UPROPERTY()
+    bool bTerminalOverlay = false;
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
     TArray<FAbilityRuntimeRecipePatch> Patches;
 };

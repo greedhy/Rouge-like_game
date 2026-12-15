@@ -51,6 +51,7 @@ public:
     FEquipmentRollData RollData;
 
 private:
+    friend struct FExpeditionCheckpointGround;
     bool bPickupInProgress = false;
     UFUNCTION()
     void HandleOwnerOverlap(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor,

@@ -1,5 +1,6 @@
 // 主要调用链：流式子关卡 → 本地房间材质/特效/灯色；玩家位置 → 当前房间 → 插值并更新全局环境。
 #include "Roguelike/DungeonThemeComponent.h"
+#include "Roguelike/ExpeditionFloorContent.h"
 #include "Roguelike/DungeonRoomLightingRig.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Components/DirectionalLightComponent.h"
@@ -368,7 +369,7 @@ FGameplayTag UDungeonThemeComponent::ChooseTheme(const FDungeonRoomPlacement& Pl
 }
 
 void UDungeonThemeComponent::InitializeFloor(const FDungeonLayout& Layout, float RoomSpacing,
-                                             const TArray<ULevel*>& Levels)
+                                             const TArray<ULevel*>& Levels, const FExpeditionFloorContent* Content)
 {
     if (GetNetMode() == NM_DedicatedServer || !Rooms.IsEmpty() || Levels.Num() != Layout.Rooms.Num() ||
         !LoadPalettes())
@@ -378,6 +379,8 @@ void UDungeonThemeComponent::InitializeFloor(const FDungeonLayout& Layout, float
     Spacing = RoomSpacing;
     CaptureEnvironment();
     const TArray<int32> Depths = CalculateRoomDepths(Layout);
+    const int32 BountyRoom = Content ? Content->FindBountyRoom(Layout) : INDEX_NONE;
+    const int32 BountyBranch = Layout.Rooms.IsValidIndex(BountyRoom) ? Layout.Rooms[BountyRoom].BranchId : INDEX_NONE;
     for (int32 Index = 0; Index < Levels.Num(); ++Index)
     {
         if (!Levels[Index] || Depths[Index] < 0)
@@ -391,7 +394,20 @@ void UDungeonThemeComponent::InitializeFloor(const FDungeonLayout& Layout, float
         Room.Depth = Depths[Index];
         Room.Role = Placement.Role;
         CollectSurfaces(*Levels[Index], Room);
-        ApplyRoomTheme(Room.Id, ChooseTheme(Placement, Layout.Seed));
+        FGameplayTag Theme = ChooseTheme(Placement, Layout.Seed);
+        if (Content && Content->Version >= 2 && Room.Role != EDungeonRoomRole::Boss)
+        {
+            // 主路与悬赏支路共用房间模型。每端依据清单替换局部材质、光照和环境，不改变碰撞和伤害。
+            const FName Id = BountyBranch >= 0 && Placement.BranchId == BountyBranch
+                                 ? Content->BountyTheme
+                                 : Content->RouteTheme;
+            const FGameplayTag Regional = FGameplayTag::RequestGameplayTag(Id, false);
+            if (Palettes.Contains(Regional))
+            {
+                Theme = Regional;
+            }
+        }
+        ApplyRoomTheme(Room.Id, Theme);
     }
     SetComponentTickEnabled(!Rooms.IsEmpty());
     UE_LOG(LogTemp, Display, TEXT("DungeonTheme initialized %d room(s) for seed=%d"), Rooms.Num(), Layout.Seed);

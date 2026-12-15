@@ -112,6 +112,8 @@ public:
     void HideMagicCircle();
 
 protected:
+    /** 设备关闭震动时在本机相机求值前丢弃含网络事件在内的 CameraShake 请求。 */
+    virtual void UpdateCameraManager(float DeltaSeconds) override;
     virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
     /** 完成旅行并取得目标世界的玩家状态后，切换击杀统计的世界作用域。 */
     virtual void PostSeamlessTravel() override;
@@ -139,6 +141,10 @@ private:
     void ShowSelectedBackpackEquipment();
     UPROPERTY(EditAnywhere, Category = "Input")
     TObjectPtr<UInputMappingContext> PlayerContext;
+
+    /** 已安装到本地 Enhanced Input 的上下文。存在改键时为此控制器的私有副本。 */
+    UPROPERTY(Transient)
+    TObjectPtr<UInputMappingContext> InstalledPlayerContext;
 
     UPROPERTY(EditAnywhere, Category = "Input")
     TObjectPtr<UInputAction> MoveAction;

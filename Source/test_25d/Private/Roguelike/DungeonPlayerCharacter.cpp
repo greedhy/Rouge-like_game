@@ -120,7 +120,7 @@ bool ADungeonPlayerCharacter::ReviveForDungeon(FVector SafeLocation, float Fract
     for (const auto Handle : Resume)
         if (const auto* Spec = ASC->FindAbilitySpecFromHandle(Handle);
             Spec && IsDungeonPassive(*Spec) && !Spec->IsActive() &&
-            Spec->DynamicAbilityTags.HasTagExact(FMyGameplayTags::Get().Abilities_Status_Equipped))
+            Spec->GetDynamicSpecSourceTags().HasTagExact(FMyGameplayTags::Get().Abilities_Status_Equipped))
             ASC->TryActivateAbility(Handle);
     ForceNetUpdate();
     return true;

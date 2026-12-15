@@ -130,7 +130,7 @@ public:
     float GetIceAttackRate() const;
     float GetIceMovementRate() const;
 
-    virtual void StunTagChanged(const FGameplayTag CallbackTag, int32 NewCount);
+    virtual void StunTagChanged(const FGameplayTag CallbackTag, int32 NewCount) override;
 
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Combat")
     float LifeSpan = 5.f;
@@ -145,7 +145,7 @@ public:
     FOnAttributeChangedSignature OnMaxHealthChanged;
 
     //combat interface
-    virtual int32 GetPlayerLevel_Implementation();
+    virtual int32 GetPlayerLevel_Implementation() override;
 
     virtual void InitlizeDefaultAttributes() const override;
 

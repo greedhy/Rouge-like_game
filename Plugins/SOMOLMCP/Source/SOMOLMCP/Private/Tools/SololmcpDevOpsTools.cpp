@@ -42,6 +42,7 @@
 // ============================================================================
 
 #include "Tools/SololmcpToolRegistry.h"
+#include "SololmcpEngineCompat.h"
 #include "SololmcpSchemaBuilder.h"
 #include "SololmcpErrorHelpers.h"
 
@@ -1141,7 +1142,7 @@ namespace NetDebugImpl
 		if (UClass* RepGraphClass = FindFirstObject<UClass>(TEXT("ReplicationGraph"), EFindFirstObjectOptions::ExactClass))
 		{
 			TArray<UObject*> SubObjs;
-			GetObjectsWithOuter(Driver, SubObjs, /*bIncludeNestedObjects*/ true);
+			GetObjectsWithOuter(Driver, SubObjs, SOMOLMCP_NESTED_OBJECTS);
 			for (UObject* Obj : SubObjs)
 			{
 				if (Obj && Obj->IsA(RepGraphClass))
@@ -1165,7 +1166,7 @@ namespace NetDebugImpl
 		// Reflect: enumerate sub-nodes by class. Without the typed header we report instance counts.
 		TMap<FString, int32> NodeClassCounts;
 		TArray<UObject*> NestedSubObjs;
-		GetObjectsWithOuter(RepDriverObj, NestedSubObjs, /*bIncludeNestedObjects*/ true);
+		GetObjectsWithOuter(RepDriverObj, NestedSubObjs, SOMOLMCP_NESTED_OBJECTS);
 		for (UObject* Obj : NestedSubObjs)
 		{
 			if (!Obj || !Obj->GetClass()) continue;

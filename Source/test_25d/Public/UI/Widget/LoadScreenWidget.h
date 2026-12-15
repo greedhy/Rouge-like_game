@@ -1,4 +1,4 @@
-// 调用链：LoadScreenHUD 注入存档 VM → 主视图连接三个槽位 → 槽位视图接收状态并转发按钮操作。
+// 调用链：LoadScreenHUD 注入存档 VM → 三个槽位更新选档卡。主画布的核对按钮独立调用只读检查服务。
 
 #pragma once
 
@@ -9,7 +9,9 @@
 
 class UButton;
 class UEditableText;
+class UScrollBox;
 class USizeBox;
+class UTextBlock;
 class UWidgetSwitcher;
 class UMVVM_LoadScreen;
 class UMVVM_LoadSlot;
@@ -56,12 +58,39 @@ public:
     /** 在 HUD 添加主视图后、加载存档数据前连接所有视图。 */
     void InitializeSaveScreen(UMVVM_LoadScreen* InScreenModel);
 
+    /** 转到营地或职业选择前撤销弹窗，保留原先的选档与输入内容。 */
+    void DismissSaveDialogs();
+
 protected:
+    /** 只在选档主画布可见时按实际子控件边界适配窗口和 DPI。 */
+    virtual void NativeTick(const FGeometry& Geometry, float DeltaTime) override;
     virtual void NativeOnInitialized() override;
     virtual void NativeConstruct() override;
     virtual void NativeDestruct() override;
+    /** 只在核对面板中处理取消键，不改变原选档键盘行为。 */
+    virtual FReply NativeOnPreviewKeyDown(const FGeometry& InGeometry, const FKeyEvent& InKeyEvent) override;
 
 private:
+    /** 在主画布创建核对入口。共用父类的卡片和输入页不创建重复按钮。 */
+    void BuildInspectionPanel();
+    /** 打开后暂时隐藏原控件，防止焦点穿透到删除、选档或建角按钮。 */
+    UFUNCTION()
+    void OpenInspection();
+    /** 从头显示本次重新读取的报告，核对目标与当前选中角色互相独立。 */
+    void InspectSlot(int32 Index);
+    /** 三个 UButton 的 OnClicked 无参数，各自固定映射到画布从左到右的物理槽位。 */
+    UFUNCTION()
+    void InspectLeftSlot();
+    UFUNCTION()
+    void InspectMiddleSlot();
+    UFUNCTION()
+    void InspectRightSlot();
+    /** 用户返回选档，恢复被核对界面暂时隐藏的控件和入口焦点。 */
+    UFUNCTION()
+    void CloseInspection();
+    /** 切页和析构共用清理，避免把焦点移回即将隐藏的画布。 */
+    void ResetInspection();
+
     void InitializeSlot(UMVVM_LoadScreen* InScreenModel, UMVVM_LoadSlot* InSlotModel);
     void BindModelDelegates();
     void UnbindModelDelegates();
@@ -111,6 +140,24 @@ private:
 
     UPROPERTY(Transient)
     TObjectPtr<ULoadScreenDeleteConfirmation> Confirmation;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UButton> InspectionButton;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UWidget> InspectionPanel;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UScrollBox> InspectionScroll;
+
+    UPROPERTY(Transient)
+    TObjectPtr<UTextBlock> InspectionReport;
+
+    UPROPERTY(Transient)
+    TArray<TObjectPtr<UButton>> InspectionSlots;
+
+    // 控件由当前 WidgetTree 持有。仅在核对页开启期间记住原可见性，不持有任何存档对象。
+    TMap<TWeakObjectPtr<UWidget>, ESlateVisibility> HiddenForInspection;
 
     bool bHasSelection = false;
 

@@ -17,6 +17,7 @@ class UMaterialInstanceDynamic;
 class UMaterialInterface;
 class UNiagaraComponent;
 class UStaticMeshComponent;
+struct FExpeditionFloorContent;
 
 /** 本地视觉组件。房间装配向它提供只读元数据与已加载关卡。 */
 UCLASS(Blueprintable, ClassGroup = (Dungeon), meta = (BlueprintSpawnableComponent))
@@ -28,7 +29,8 @@ public:
     UDungeonThemeComponent();
 
     // 首次处理可见关卡。加载失败的主题保持原场景表现。
-    void InitializeFloor(const FDungeonLayout& Layout, float RoomSpacing, const TArray<ULevel*>& Levels);
+    void InitializeFloor(const FDungeonLayout& Layout, float RoomSpacing, const TArray<ULevel*>& Levels,
+                         const FExpeditionFloorContent* Content = nullptr);
 
     // 为指定房间应用一个已注册的主题，可在运行时重新调用。
     UFUNCTION(BlueprintCallable, Category = "Dungeon|Theme")

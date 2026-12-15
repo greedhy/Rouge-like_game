@@ -19,6 +19,8 @@ UWorkshopTidalPhases::UWorkshopTidalPhases()
     ManaCost = 19.f;
     Cooldown = 7.f;
     SpellName = NSLOCTEXT("SkillCards", "TidalPhases", "潮痕两相");
+    SpellUsage = NSLOCTEXT("SkillCards", "TidalPhasesUsage",
+                           "指向敌群地面按技能键，同次施法按各敌人的潮湿状态分别施加雷伤或火伤。");
     SpellSummary = NSLOCTEXT("SkillCards", "TidalPhasesSummary",
                              "逐个判断落点 3 米内的敌人。潮湿目标受 24 点基础雷伤，其余受 18 点基础火伤。");
 

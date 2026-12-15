@@ -21,6 +21,8 @@ UWorkshopEmberRush::UWorkshopEmberRush()
     ManaCost = 16.f;
     Cooldown = 7.f;
     SpellName = NSLOCTEXT("SkillCards", "EmberRush", "焰落突进");
+    SpellUsage = NSLOCTEXT("SkillCards", "EmberRushUsage",
+                           "站在可移动的地面上，鼠标指向前进位置后按技能键；冲刺会受墙体和房间边界限制。");
     SpellSummary = NSLOCTEXT("SkillCards", "EmberRushSummary",
                              "朝准星冲刺最多 6.2 米，受地面、墙体和房间边界限制。在实际停止处留下熔岩。");
 

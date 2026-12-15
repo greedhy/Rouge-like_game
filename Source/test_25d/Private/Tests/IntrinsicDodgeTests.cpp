@@ -86,7 +86,7 @@ bool FIntrinsicDodgeTest::RunTest(const FString&)
     }
     const auto Handle = Spec->Handle;
     const auto Input = FMyGameplayTags::Get().InputTag_Dodge;
-    TestTrue(TEXT("Fixed input bound"), Spec->DynamicAbilityTags.HasTagExact(Input));
+    TestTrue(TEXT("Fixed input bound"), Spec->GetDynamicSpecSourceTags().HasTagExact(Input));
     ASC->EnsureIntrinsicStartupAbilities(Defaults);
     TestEqual(TEXT("Repeated reconciliation keeps same spec"),
               ASC->FindAbilitySpecFromClass(UPerfectDodgeAbility::StaticClass())->Handle, Handle);
@@ -111,7 +111,7 @@ bool FIntrinsicDodgeTest::RunTest(const FString&)
     ASC->ServerEquipAbility(ASC->GetAbilityTagFromSpec(*ASC->FindAbilitySpecFromHandle(Handle)),
                             FMyGameplayTags::Get().InputTag_1);
     TestTrue(TEXT("Menu cannot move the base ability"),
-             ASC->FindAbilitySpecFromHandle(Handle)->DynamicAbilityTags.HasTagExact(Input));
+             ASC->FindAbilitySpecFromHandle(Handle)->GetDynamicSpecSourceTags().HasTagExact(Input));
     ASC->EnsureIntrinsicStartupAbilities(Defaults);
     TestTrue(TEXT("Reconciliation retains actual cooldown"),
              ASC->HasMatchingGameplayTag(FGameplayTag::RequestGameplayTag(TEXT("Cooldown.Common.PerfectDodge"))));

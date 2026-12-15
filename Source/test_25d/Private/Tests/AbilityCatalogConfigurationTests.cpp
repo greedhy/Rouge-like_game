@@ -5,6 +5,7 @@
 #include "AbilitySystem/Ability/GruxEnemyAbility.h"
 #include "AbilitySystem/Ability/LegacyMonsterAbility.h"
 #include "AbilitySystem/Ability/ShroomEnemyAbility.h"
+#include "AbilitySystem/Ability/StanderAbility.h"
 #include "AbilitySystem/Data/OrbitingFireBoltConfig.h"
 #include "AbilitySystem/PrototypeExtensions/ExtensionNode.h"
 #include "AbilitySystem/Timeline/AbilityTimelineDefinition.h"
@@ -12,6 +13,8 @@
 #include "Animation/AnimMontage.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Character/ShamanEnemyCharacter.h"
+#include "Character/StanderPlayer.h"
+#include "Engine/Blueprint.h"
 #include "Dom/JsonObject.h"
 #include "HAL/FileManager.h"
 #include "Misc/FileHelper.h"
@@ -23,6 +26,7 @@
 #include "Serialization/JsonSerializer.h"
 #include "StoneGolem/StoneGolemConfig.h"
 #include "UObject/StrongObjectPtr.h"
+#include "UObject/Package.h"
 
 namespace AbilityCatalogConfigurationTests
 {
@@ -71,6 +75,84 @@ namespace AbilityCatalogConfigurationTests
             Error = TEXT("Monster runtime references or finite damage/movement values are invalid.");
         }
         return bValid;
+    }
+
+    /** 逐入口核对。武器动作、原生剑盾前端及独立样例各使用其真实蒙太奇和混出规则。 */
+    bool ValidateTimeline(const UAbilityTimelineDefinition& Timeline, const TArray<TStrongObjectPtr<UObject>>& Loaded,
+                          TArray<FString>& Contexts, FString& Error)
+    {
+        auto Check = [&](const FString& Source, const UAnimMontage* Montage, bool bAllowEndBlendOut)
+        {
+            const FString Context = Source + TEXT(" -> ") + GetPathNameSafe(Montage);
+            Contexts.Add(Context);
+            FAbilityTimelineSnapshot Snapshot;
+            FString Reason;
+            if (!Timeline.ResolveMontage(Montage, Snapshot, Reason, bAllowEndBlendOut))
+            {
+                Error += Context + TEXT(": ") + Reason + LINE_TERMINATOR;
+            }
+        };
+        for (const auto& Item : Loaded)
+        {
+            const auto* Weapon = Cast<UStanderWeaponActionConfig>(Item.Get());
+            if (Weapon && Weapon->Timeline == &Timeline)
+            {
+                Check(Weapon->GetPathName(), Weapon->Montage, false);
+            }
+        }
+
+        auto& Registry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
+        TArray<FName> Sources;
+        Registry.GetReferencers(Timeline.GetPackage()->GetFName(), Sources);
+        for (const FName Package : Sources)
+        {
+            TArray<FAssetData> InPackage;
+            Registry.GetAssetsByPackageName(Package, InPackage);
+            for (const FAssetData& Data : InPackage)
+            {
+                if (!Data.IsInstanceOf<UBlueprint>())
+                {
+                    continue;
+                }
+                const auto* Blueprint = Cast<UBlueprint>(Data.GetAsset());
+                const auto* Ability = Blueprint && Blueprint->GeneratedClass
+                                          ? Cast<UStanderAbility>(Blueprint->GeneratedClass->GetDefaultObject())
+                                          : nullptr;
+                if (!Ability || Ability->Timeline != &Timeline)
+                {
+                    continue;
+                }
+                const UClass* PlayerClass = LoadClass<AStanderPlayer>(
+                    nullptr, TEXT("/Game/BluePrints/Characters/Stander/BP_StanderPlayer.BP_StanderPlayer_C"));
+                const auto* Settings =
+                    PlayerClass
+                        ? Cast<UStanderCombatConfig>(PlayerClass->GetDefaultObject<AStanderPlayer>()->SwordConfig)
+                        : nullptr;
+                TArray<UAnimMontage*> Montages;
+                if (Settings)
+                {
+                    Ability->GetAuthoringMontages(*Settings, Montages);
+                }
+                if (Montages.IsEmpty())
+                {
+                    Error +=
+                        Ability->GetPathName() + TEXT(": no usable character combat configuration.") + LINE_TERMINATOR;
+                }
+                for (const UAnimMontage* Montage : Montages)
+                {
+                    Check(Ability->GetPathName(), Montage, true);
+                }
+            }
+        }
+        if (!Timeline.PreviewMontage.IsNull())
+        {
+            Check(TEXT("Authoring preview"), Timeline.PreviewMontage.LoadSynchronous(), false);
+        }
+        if (Contexts.IsEmpty())
+        {
+            Error += TEXT("Timeline has no montage supplied by a live authoring reference or explicit preview.");
+        }
+        return Error.IsEmpty();
     }
 
     /** 按最具体派生类型分派；派生专属条件不能被父类通用Tuning校验吞掉。 */
@@ -133,29 +215,8 @@ namespace AbilityCatalogConfigurationTests
         }
         if (const auto* Timeline = Cast<UAbilityTimelineDefinition>(Asset))
         {
-            Validator = TEXT("UAbilityTimelineDefinition::ResolveMontage using actual WeaponAction references");
-            bool bValid = true;
-            for (const auto& Item : Loaded)
-            {
-                const auto* Weapon = Cast<UStanderWeaponActionConfig>(Item.Get());
-                if (!Weapon || Weapon->Timeline != Timeline)
-                {
-                    continue;
-                }
-                FAbilityTimelineSnapshot Snapshot;
-                Contexts.Add(Weapon->GetPathName() + TEXT(" -> ") + GetPathNameSafe(Weapon->Montage));
-                FString Reason;
-                if (!Timeline->ResolveMontage(Weapon->Montage, Snapshot, Reason))
-                {
-                    Error += Reason + TEXT("; ");
-                    bValid = false;
-                }
-            }
-            if (Contexts.IsEmpty())
-            {
-                Error = TEXT("Timeline has no real authoring montage reference; cannot invent validation length.");
-            }
-            return bValid && !Contexts.IsEmpty();
+            Validator = TEXT("UAbilityTimelineDefinition::ResolveMontage (weapon action, Stander GA or authoring preview)");
+            return ValidateTimeline(*Timeline, Loaded, Contexts, Error);
         }
         if (const auto* Orbit = Cast<UOrbitingFireBoltConfig>(Asset))
         {

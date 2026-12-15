@@ -10,6 +10,7 @@
 #include "NiagaraComponent.h"
 #include "Components/AudioComponent.h"
 #include "AbilitySystem/Unified/AbilityExecutionIdentity.h"
+#include "AbilitySystem/Unified/AbilityElementalExposure.h"
 #include "MyProjectile.generated.h"
 
 DECLARE_MULTICAST_DELEGATE_OneParam(FProjectileDamageApplied, AActor*);
@@ -22,6 +23,8 @@ class TEST_25D_API AMyProjectile : public AActor
 
 public:
     AMyProjectile();
+    /** 延迟生成阶段复制本枚弹体的表现。后续弹跳各自带上同一份冻结结果。 */
+    void SetBoltVisual(EAbilityElement Element);
     // Authority notification after the existing damage pipeline, for composable abilities.
     FProjectileDamageApplied DamageApplied;
     UFUNCTION()
@@ -109,6 +112,11 @@ protected:
     }
 
 private:
+    /** 只替换原有火球飞行 Niagara，保留运动、音效和碰撞组件。 */
+    UFUNCTION()
+    void RefreshBoltFlightVisual();
+    UPROPERTY(ReplicatedUsing = RefreshBoltFlightVisual)
+    EAbilityElement BoltVisual = EAbilityElement::Original;
     /** 代理收到托管状态后关闭本地预测移动，使用服务器ReplicatedMovement；解除后恢复原弹体模式。 */
     UFUNCTION()
     void OnRep_GraphDeliveryManaged();

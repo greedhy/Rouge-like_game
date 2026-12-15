@@ -39,7 +39,7 @@ def _rp_rooms():
     return sorted([r for r in u.ObjectIterator(u.RoomSubsystem) if r.get_world() and 'UEDPIE_' in r.get_world().get_path_name()], key=lambda r: r.get_path_name())
 
 def _rp_pcs():
-    return [p for p in u.ObjectIterator(u.MyPlayerController) if 'UEDPIE_' in p.get_path_name() and p.get_controlled_pawn() and 'Dungeon.' in p.get_world().get_path_name()]
+    return [p for p in u.ObjectIterator(u.MyPlayerController) if 'UEDPIE_' in p.get_path_name() and p.get_controlled_pawn() and 'L_RoguelikeRun.' in p.get_world().get_path_name()]
 
 def _rp_input(pc, value):
     lib = u.get_default_object(u.load_class(None, '/Script/Engine.SubsystemBlueprintLibrary'))
@@ -49,7 +49,7 @@ def _rp_input(pc, value):
 
 def _rp_tick(dt):
     try:
-        if time.monotonic() - _rp['started'] > 55:
+        if time.monotonic() - _rp['started'] > 150:
             _rp['worlds'] = [r.get_world().get_path_name() for r in _rp_rooms()]
             raise AssertionError('Timeout in ' + _rp['phase'])
         rooms = _rp_rooms()
@@ -66,10 +66,19 @@ def _rp_tick(dt):
                 name = 'RoomPIE_' + _rp['run'] + '_' + str(i)
                 _rp['saves'].append(name)
                 slot.set_editor_property('load_slot_name', name)
+                slot.set_editor_property('slot_status', u.SaveSlotStatus.VACANT)
                 vm.new_slot_button_pressed(0, 'PIEPlayer' + str(i))
-                vm.select_slot_button_pressed(0)
-                vm.play_button_pressed()
+                page = next(w for w in u.ObjectIterator(u.RoomMenuWidget) if w.get_world()==hud.get_world() and w.is_in_viewport())
+                page.call_method('StanderProfessionClicked' if i else 'MageProfessionClicked')
             _rp_check('both_selected_save', all(r.has_selection() for r in rooms))
+            _rp_phase('camp')
+        elif phase == 'camp':
+            # Selecting a role now travels from the save screen to a world with the actual hero.
+            if not all('L_Sanctuary.' in r.get_world().get_path_name() for r in rooms):
+                return
+            if not all(u.GameplayStatics.get_player_pawn(r.get_world(), 0) for r in rooms):
+                return
+            _rp_check('both_camp_pawns', True)
             rooms[0].create_room()
             _rp_phase('create')
         elif phase == 'create':
@@ -85,10 +94,21 @@ def _rp_tick(dt):
             states = [u.GameplayStatics.get_game_state(r.get_world()) for r in rooms]
             if not all(isinstance(s, u.RoomLobbyGameState) and len(s.get_editor_property('player_array')) == 2 for s in states): return
             _rp_check('both_in_lobby_with_two_players', True)
+            guest = next(r for r in rooms if not r.is_hosting())
+            guest_menu = next((w for w in u.ObjectIterator(u.RoomMenuWidget) if w.get_world()==guest.get_world() and w.is_in_viewport()), None)
+            if not guest_menu: return
+            u.get_default_object(u.SystemLibrary).call_method('K2_SetTimer', (guest_menu, 'ReadyClicked', 0.1, False, False, 0.0, 0.0))
+            _rp_phase('ready')
+        elif phase == 'ready':
+            host = next(r for r in rooms if r.is_hosting())
+            host_state = u.GameplayStatics.get_game_state(host.get_world())
+            roster = host_state.get_editor_property('player_array')
+            guest = next((p for p in roster if p != host_state.get_editor_property('room_owner')), None)
+            if not guest or not host_state.is_member_ready(guest): return
+            _rp_check('server_observed_guest_ready', True)
             # Python's FEditorScriptExecutionGuard forces Actor RPCs to execute
             # locally. Start on the game timer after that guard has unwound so
             # ProcessClientTravel actually sends its RPC to the remote player.
-            host = next(r for r in rooms if r.is_hosting())
             u.get_default_object(u.SystemLibrary).call_method('K2_SetTimer', (host, 'StartRoomGame', 0.2, False, False, 0.0, 0.0))
             _rp_phase('travel')
         elif phase == 'travel':
@@ -99,7 +119,9 @@ def _rp_tick(dt):
             _rp_check('no_lobby_ui', not any(w.is_in_viewport() for w in u.ObjectIterator(u.RoomMenuWidget) if 'UEDPIE_' in w.get_path_name()))
             _rp_check('two_players_per_world', all(len(u.GameplayStatics.get_game_state(r.get_world()).get_editor_property('player_array')) == 2 for r in rooms))
             for r in rooms:
-                for e in u.GameplayStatics.get_all_actors_of_class(r.get_world(), u.EnemyCharacter): e.destroy_actor()
+                gen = u.GameplayStatics.get_actor_of_class(r.get_world(), u.DungeonGenerationRuntime)
+                if not gen or gen.get_editor_property('phase') != u.DungeonGenerationPhase.READY: return
+                _rp_check('two_ready_'+r.get_name(), gen.get_editor_property('ready_players')==2)
             _rp_phase('settle')
         elif phase == 'settle' and time.monotonic() - _rp['at'] > 1:
             _rp['before'] = {p.get_path_name(): [p.get_controlled_pawn().get_actor_location().x, p.get_controlled_pawn().get_actor_location().y] for p in _rp_pcs()}

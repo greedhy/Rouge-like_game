@@ -137,6 +137,8 @@ UWorkshopTidalMend::UWorkshopTidalMend()
     ManaCost = 12.f;
     Cooldown = 6.f;
     SpellName = NSLOCTEXT("SkillCards", "TidalMend", "潮息复苏");
+    SpellUsage = NSLOCTEXT("SkillCards", "TidalMendUsage",
+                           "受伤时按技能键为自身分次恢复生命，无需选择目标；满血时无法超过生命上限。");
     SpellSummary = NSLOCTEXT("SkillCards", "TidalMendSummary", "立即并每隔 0.6 秒恢复 10 点生命，共 3 次。");
 
     const auto& Initializer = FObjectInitializer::Get();
@@ -175,6 +177,8 @@ UWorkshopFrostAegis::UWorkshopFrostAegis()
     ManaCost = 16.f;
     Cooldown = 7.f;
     SpellName = NSLOCTEXT("SkillCards", "FrostAegis", "霜甲净化");
+    SpellUsage = NSLOCTEXT("SkillCards", "FrostAegisUsage",
+                           "自身冻僵时按技能键净化并获得护盾；即使没有冻僵也能获得护盾，无需选择目标。");
     SpellSummary = NSLOCTEXT("SkillCards", "FrostAegisSummary", "清除自身的冻僵，并获得 30 点护盾，持续 4 秒。");
 
     const auto& Initializer = FObjectInitializer::Get();

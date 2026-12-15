@@ -74,4 +74,5 @@ public:
 
 private:
     bool bBaseSamplesSpawned = false;
+    friend struct FExpeditionCheckpointGround;
 };

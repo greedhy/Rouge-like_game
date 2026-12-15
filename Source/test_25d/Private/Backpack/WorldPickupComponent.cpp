@@ -7,6 +7,7 @@
 #include "Net/UnrealNetwork.h"
 #include "Player/MyPlayerController.h"
 #include "Player/MyPlayerState.h"
+#include "Roguelike/DungeonRunDirector.h"
 
 UWorldPickupComponent::UWorldPickupComponent()
 {
@@ -87,6 +88,11 @@ bool UWorldPickupComponent::TryPickup(AMyPlayerState* PlayerState)
     }
     if (const auto* Soul = Cast<AEquipmentSoulPickup>(GetOwner()); Soul && !Soul->CanPlayerPickup(PlayerState))
         return false;
+    // 新楼层重建会重放出生位置和地面物件，不能让重叠拾取在成员与地面快照提交之间入账。
+    if (!ADungeonRunDirector::CanChangeInventory(PlayerState) || PlayerState->GetWorld() != GetWorld())
+    {
+        return false;
+    }
     TGuardValue<bool> PickupGuard(bPickupInProgress, true);
     const auto* Definition =
         PlayerState->GetBackpackComponent()->ItemDefinitions

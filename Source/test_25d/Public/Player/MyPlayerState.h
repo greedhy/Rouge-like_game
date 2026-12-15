@@ -59,6 +59,10 @@ public:
     void SetKillScoreRoom(FName Room);
     /** 权威端转发已经结算的死亡事件。 */
     void RecordMonsterKill(FName VictimRoom, bool bElite);
+    /** 从本机服务器的 Lua 计数器复制当前世界和逐房进度。 */
+    bool CaptureKillCheckpoint(FPlayerKillCheckpoint& Out);
+    /** 在本世界的计数器和所属客户端 HUD 中还原数字，不重新触发击杀。 */
+    bool RestoreKillCheckpoint(const FPlayerKillCheckpoint& Saved, FName CurrentRoom);
     /** HUD 读取当前玩家的只读统计快照。 */
     const FPlayerKillScore& GetKillScore() const
     {

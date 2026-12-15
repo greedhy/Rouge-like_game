@@ -480,7 +480,16 @@ void RegisterMaterialTemplateTools(FSololmcpToolRegistry& R)
 			}else{
 				// Fallback to editor selection
 				TArray<UObject*>SelObjs;USelection*Sel=GEditor->GetSelectedActors();
-				if(Sel)for(FSelectionIterator It(*Sel);It;++It)if(auto*O=Cast<AActor>(*It))Targets.Add(O);
+				if (Sel)
+				{
+					for (FSelectionIterator It(*Sel); It; ++It)
+					{
+						if (auto* Actor = Cast<AActor>(*It))
+						{
+							Targets.Add(Actor);
+						}
+					}
+				}
 			}
 			if(Targets.Num()==0){Er=TEXT("No actors found (provide actor_names or select in editor)");return false;}
 			int32 Applied=0;

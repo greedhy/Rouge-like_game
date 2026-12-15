@@ -3,6 +3,7 @@
 #include "AbilitySystem/Unified/AbilityNodeRegistry.h"
 #include "AbilitySystem/Unified/AbilityGraphInstance.h"
 #include "AbilitySystem/Unified/AbilityDamageService.h"
+#include "MyGameplayTags.h"
 
 bool UAbilityInputDamageNodeConfig::Validate(FString& Error) const
 {
@@ -70,9 +71,20 @@ bool UAbilityInputDamageNodeExecution::Start(UAbilityGraphInstance& Owner, const
     }
     const auto Profile =
         Input.Impact.IsSet() ? Input.Impact->ContactDamageProfile : EAbilityContactDamageProfile::Unified;
-    if (!AbilityDamageService::PrepareContactDamage(Input.DamageParams, Input.Direction,
+    auto DamageParams = Input.DamageParams;
+    auto PrepareProfile = Profile;
+    if (Settings->bDirectDamageOnly)
+    {
+        // 追加伤害只更改本地副本，主接触的状态、受击方向和原始载荷照常保留。
+        DamageParams.DebuffChance = 0.f;
+        DamageParams.DeathImpulse = FVector::ZeroVector;
+        DamageParams.KnockbackForce = FVector::ZeroVector;
+        DamageParams.bIsRadialDamage = false;
+        PrepareProfile = EAbilityContactDamageProfile::ConfiguredForces;
+    }
+    if (!AbilityDamageService::PrepareContactDamage(DamageParams, Input.Direction,
                                                     Input.DamageScale * Settings->DamageMultiplier,
-                                                    Input.DebuffDamageScale, Prepared, Profile))
+                                                    Input.DebuffDamageScale, Prepared, PrepareProfile))
     {
         Error = TEXT("Input damage requires finite unscaled values and cumulative scales.");
         return false;
@@ -80,6 +92,11 @@ bool UAbilityInputDamageNodeExecution::Start(UAbilityGraphInstance& Owner, const
     if (const auto Converted = AbilityElements::ToDamageTag(Settings->ElementOverride); Converted.IsValid())
     {
         Prepared.DamageType = Converted;
+        if (!FMyGameplayTags::Get().DamageTypesToDebuffs.Contains(Converted))
+        {
+            // 旧 GE 只为有映射的元素掷减益。水和冰走共享元素反应，Mass 也不能继承火球的周期伤害。
+            Prepared.DebuffChance = 0.f;
+        }
     }
     const auto Result = AbilityDamageService::Apply(Input.SourceToken, Input.LiveTargetToken.GetValue(), Prepared, 1.f,
                                                     Settings->bCaptureLocationAfterDamage);

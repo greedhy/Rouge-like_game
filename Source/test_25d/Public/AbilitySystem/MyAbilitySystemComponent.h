@@ -10,10 +10,12 @@
 
 #include "CoreMinimal.h"
 #include "AbilitySystemComponent.h"
+#include "Engine/NetSerialization.h"
 #include "PureMass/PureMassCombatTarget.h"
 #include "MyAbilitySystemComponent.generated.h"
 
 class ULoadScreenSaveGame;
+class UAbilityTagRelationshipMapping;
 class UMyAbilitySystemComponent;
 DECLARE_MULTICAST_DELEGATE_OneParam(FEffectAssectTags, const FGameplayTagContainer);
 DECLARE_MULTICAST_DELEGATE(FAbilitiesGiven);
@@ -55,6 +57,40 @@ UCLASS()
 class TEST_25D_API UMyAbilitySystemComponent : public UAbilitySystemComponent
 {
     GENERATED_BODY()
+public:
+    /** 玩家与 Actor 敌人共用同一份规则，允许派生默认值替换。 */
+    UMyAbilitySystemComponent();
+
+    /** 使用原 GA 身份、当前活动 Spec 和角色状态预检，不在查询过程中打断技能。 */
+    bool CanStartAction(const FGameplayTagContainer& Action, FGameplayAbilitySpecHandle Handle = {},
+                        FGameplayTagContainer* FailureTags = nullptr) const;
+    /** 控制器只在非零移动意图时调用，成功才向 Pawn 写入输入。 */
+    bool RequestOrdinaryMovement();
+    /** 判断取消旧动作能否归还移动，仅供翻滚预检。 */
+    bool CanRecoverMovementFromCancel(const FGameplayTagContainer& Action) const;
+    /** 普通角色死亡时执行状态取消。倒地和池化生命仍有各自的最终清理。 */
+    void HandleCombatDeath();
+
+    UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Combat")
+    TObjectPtr<UAbilityTagRelationshipMapping> TagRelationshipMapping;
+
+    virtual void ApplyAbilityBlockAndCancelTags(const FGameplayTagContainer& AbilityTags,
+                                                UGameplayAbility* RequestingAbility, bool bEnableBlockTags,
+                                                const FGameplayTagContainer& BlockTags, bool bExecuteCancelTags,
+                                                const FGameplayTagContainer& CancelTags) override;
+    virtual void NotifyAbilityEnded(FGameplayAbilitySpecHandle Handle, UGameplayAbility* Ability,
+                                    bool bWasCancelled) override;
+
+private:
+    /** GE、LooseTag 首次进入时处理状态类规则。 */
+    virtual void OnTagUpdated(const FGameplayTag& Tag, bool TagExists) override;
+    void CancelRelatedActions(const FGameplayTagContainer& Source, bool bState, UGameplayAbility* Ignore = nullptr);
+    TSet<FGameplayTag> InterruptedInputs;
+
+    /** ServerOnly 冲锋的活动 Spec 在持有客户端不可见。 */
+    UPROPERTY(Replicated)
+    bool bServerBlocksMoveInput = false;
+
 public:
     /** 所有 Avatar 绑定共用引擎入口；生命周期订阅者只接收本地实际绑定变化，不代替网络复制。 */
     virtual void InitAbilityActorInfo(AActor* InOwnerActor, AActor* InAvatarActor) override;
@@ -113,9 +149,16 @@ public:
 
     // 开关技能提交服务器切换，普通活动技能转发输入事件。
     void AbilityInputTagPressed(const FGameplayTag& InputTag);
-    /** 客户端传按键 Tag 和发起输入的 Avatar，权威端从实际授予查段。 */
+    /** 客户端上报输入、当前 Avatar 与地面瞄准方向。按住触发的动作同时绑定原槽的 Spec。 */
     UFUNCTION(Server, Reliable)
-    void ServerStanderComboInput(AActor* ExpectedAvatar, FGameplayTag InputTag);
+    void ServerStanderActionInput(AActor* ExpectedAvatar, FGameplayTag InputTag, FVector_NetQuantizeNormal Aim,
+                                  FGameplayAbilitySpecHandle HeldSpec);
+    /** 只在当前客户端采集光标方向，缺少有效地面命中时返回零向量。 */
+    FVector ReadLocalStanderAim() const;
+    /** 权威端把输入方向限定到本次同步激活的 Spec，退出调用时恢复原上下文。 */
+    bool TryActivateStanderAction(FGameplayAbilitySpecHandle Spec, const FVector& Aim);
+    /** 动画前端锁定方向。直接激活和本地控制角色仍可用原光标/面向回退。 */
+    FVector ResolveStanderActionForward(FGameplayAbilitySpecHandle Spec) const;
     UFUNCTION(Server, Reliable)
     // 服务器校验输入槽及技能类型，再取消或激活开关技能。
     void ServerToggleAbility(FGameplayAbilitySpecHandle AbilityHandle, FGameplayTag InputTag);
@@ -167,6 +210,8 @@ protected:
     void ClientUpdateAbilityStatus(const FGameplayTag& AbilityTag, const FGameplayTag& StatusTag, int32 AbilityLevel);
 
 private:
+    FGameplayAbilitySpecHandle StanderAimSpec;
+    FVector StanderInputAim = FVector::ZeroVector;
     UPROPERTY(ReplicatedUsing = OnRep_StanderOwnerMontage)
     FStanderOwnerMontageState StanderOwnerMontage;
 

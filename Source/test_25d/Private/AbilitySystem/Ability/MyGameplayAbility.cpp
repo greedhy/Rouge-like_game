@@ -2,6 +2,8 @@
 // Fill out your copyright notice in the Description page of Project Settings.
 
 #include "AbilitySystem/Ability/MyGameplayAbility.h"
+#include "AbilitySystem/MyAbilitySystemComponent.h"
+#include "Roguelike/DungeonRunDirector.h"
 #include "Character/EnemyCharacter.h"
 
 #include "AbilitySystem/MyAttributeSet.h"
@@ -150,7 +152,7 @@ UAbilityGraphInstance* UMyGameplayAbility::StartFrozenRuntimeRecipe(const FAbili
     return Run.Get();
 }
 
-// PreActivate由GAS统一调用，原生GA不调用父Activate或蓝图入口同样拥有隔离会话。
+// 服务器独立核对主动技能输入和试装身份。远程玩家的请求可能比本地 HUD 的暂停提示更晚到达。
 bool UMyGameplayAbility::CanActivateAbility(FGameplayAbilitySpecHandle Handle,
                                             const FGameplayAbilityActorInfo* ActorInfo,
                                             const FGameplayTagContainer* SourceTags,
@@ -162,9 +164,24 @@ bool UMyGameplayAbility::CanActivateAbility(FGameplayAbilitySpecHandle Handle,
     {
         return false;
     }
+    // 公共关系只做预检。费用、冷却和派生 GA 的具体约束全部通过后，才进入 GAS 的取消阶段。
+    const auto* ASC = ActorInfo ? Cast<UMyAbilitySystemComponent>(ActorInfo->AbilitySystemComponent.Get()) : nullptr;
+    if (ASC && !ASC->CanStartAction(GetAssetTags(), Handle, OptionalRelevantTags))
+    {
+        return false;
+    }
     if (ActorInfo && ActorInfo->IsNetAuthority() && ActorInfo->AbilitySystemComponent.IsValid())
     {
         const auto* Spec = ActorInfo->AbilitySystemComponent->FindAbilitySpecFromHandle(Handle);
+        if (Spec && !Enemy)
+        {
+            const FGameplayTag Input = UMyAbilitySystemComponent::GetInputTagFromSpec(*Spec);
+            if (Input.IsValid() && !Input.MatchesTag(FGameplayTag::RequestGameplayTag(TEXT("InputTag.Passive"))) &&
+                ADungeonRunDirector::AreExpeditionActionsPaused(ActorInfo->AbilitySystemComponent->GetWorld()))
+            {
+                return false;
+            }
+        }
         const auto* Developer =
             Spec ? Cast<UAbilityRuntimeRecipeDeveloperComponent>(Spec->SourceObject.Get()) : nullptr;
         if (Developer && !Developer->GetPreviewOwnerLease(Handle).IsValid())
@@ -175,6 +192,7 @@ bool UMyGameplayAbility::CanActivateAbility(FGameplayAbilitySpecHandle Handle,
     return Super::CanActivateAbility(Handle, ActorInfo, SourceTags, TargetTags, OptionalRelevantTags);
 }
 
+// GAS 统一提供施法会话，未调用父类 Activate 的原生技能也走此入口。
 void UMyGameplayAbility::PreActivate(FGameplayAbilitySpecHandle Handle, const FGameplayAbilityActorInfo* ActorInfo,
                                      FGameplayAbilityActivationInfo ActivationInfo,
                                      FOnGameplayAbilityEnded::FDelegate* EndedDelegate,

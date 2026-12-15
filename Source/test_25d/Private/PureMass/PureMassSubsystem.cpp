@@ -7,6 +7,7 @@
  */
 // 实体管理入口：生成建立片段与快照；处理器依次开始更新、更新怪物、结束更新；战斗查询与伤害共用快照和空间索引。
 #include "PureMass/PureMassSubsystem.h"
+#include "MyAbilityTypes.h"
 #include "PureMassMovement.h"
 #include "PureMass/PureMassCrowd.h"
 #include "EngineUtils.h"
@@ -728,6 +729,10 @@ void UPureMassSubsystem::AttackPlayer(FPureMassFragment& Fragment, APawn* Player
     FGameplayEffectContextHandle Context = ASC->MakeEffectContext();
     Context.AddInstigator(nullptr, nullptr);
     Context.AddSourceObject(nullptr);
+    if (auto* HitContext = FMyGameplayEffectContext::GetMutable(Context))
+    {
+        HitContext->ExpeditionMassAttackerType = Type;
+    }
     FHitResult Hit;
     Hit.Item = Fragment.Id;
     Hit.ImpactPoint = Fragment.Location;

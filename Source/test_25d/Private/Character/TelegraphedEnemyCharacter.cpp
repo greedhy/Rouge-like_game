@@ -3,6 +3,7 @@
 #include "AbilitySystem/Ability/TelegraphedEnemyAbility.h"
 #include "AbilitySystem/MyAbilitySystemLibrary.h"
 #include "AbilitySystem/Data/CharacterClassInfo.h"
+#include "Boss/BossPatternDirectorComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/TextRenderComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -97,10 +98,17 @@ bool ATelegraphedEnemyCharacter::TryAttackIndex(int32 Index)
     const auto Class = GetCombatConfig()->Attacks[Index];
     return Class && AbilitySystemComponent->TryActivateAbilityByClass(Class);
 }
+// 行为树请求出招时，正式远征关底优先尝试到期的特殊招式。其他时间沿用原 DA 的攻击权重。
 bool ATelegraphedEnemyCharacter::TryChooseAttack()
 {
     if (!HasAuthority() || bDead || bAttackActive || !GetCombatConfig())
+    {
         return false;
+    }
+    if (bDungeonEncounter && UBossPatternDirectorComponent::TrySelect(*this))
+    {
+        return true;
+    }
     TArray<TPair<int32, float>> Choices;
     float Total = 0;
     for (int32 Index = 0; Index < GetCombatConfig()->Attacks.Num(); ++Index)
@@ -215,11 +223,24 @@ void ATelegraphedEnemyCharacter::ClearImpact()
         ImpactComponent = nullptr;
     }
 }
+// 池回收、死亡与复制乱序可能留下旧阶段，HUD 和场景表现共用同一份有效性判断。
+bool ATelegraphedEnemyCharacter::IsPresentationCurrent() const
+{
+    return !bDead && !IsDungeonPoolSleeping() && GetDungeonPoolLease() == Presentation.Lease;
+}
+
+// 生效阶段仍绘制危险范围的招式继续提示，只有落点特效的招式结束预警。
+bool ATelegraphedEnemyCharacter::HasActiveAttackWarning() const
+{
+    return IsPresentationCurrent() && (Presentation.Phase == 1 ||
+        (Presentation.Tuning.bDrawFootprint && (Presentation.Phase == 3 || Presentation.Phase == 4)));
+}
+
 void ATelegraphedEnemyCharacter::OnRep_Presentation()
 {
     if (GetNetMode() == NM_DedicatedServer)
         return;
-    const bool Valid = !bDead && !IsDungeonPoolSleeping() && GetDungeonPoolLease() == Presentation.Lease;
+    const bool Valid = IsPresentationCurrent();
     const bool Warning = Valid && Presentation.Phase == 1;
     Exclamation->SetVisibility(Warning && Presentation.Tuning.bExclamation);
     Exclamation->SetRelativeLocation(Presentation.Tuning.HeadOffset);

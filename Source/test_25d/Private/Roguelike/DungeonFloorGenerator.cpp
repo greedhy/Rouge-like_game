@@ -382,6 +382,11 @@ bool UDungeonLayoutLibrary::ValidateFloor(const UDungeonGenerationProfile* Profi
     for (int32 I = 0; I < Layout.Rooms.Num(); ++I)
     {
         const auto& R = Layout.Rooms[I];
+        // Event 是运行时服务替换，不是第八类几何模板，不能拿它索引原模板配额。
+        if (static_cast<int32>(R.Role) >= UE_ARRAY_COUNT(MainCounts))
+        {
+            return FloorError(OutError, TEXT("InvalidFloorGeometryRole"));
+        }
         if (FMath::Abs(R.Cell.X) > S.GridRadius || FMath::Abs(R.Cell.Y) > S.GridRadius)
             return FloorError(OutError, TEXT("FloorCellOutsideBounds:") + R.RoomId.ToString());
         AllTreasure += R.Role == Role::Treasure;

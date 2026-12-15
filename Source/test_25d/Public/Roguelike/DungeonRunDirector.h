@@ -13,10 +13,25 @@ class ADungeonRunController;
 class ADungeonPlayerCharacter;
 class AEnemyCharacter;
 class UStaticMeshComponent;
+class USkeletalMeshComponent;
+class USkeletalMesh;
+class UAnimSequence;
 class UDungeonRunEconomy;
 class UDungeonRunProfile;
+enum class EExpeditionOutcome : uint8;
 class UPureMassSubsystem;
 struct FStreamableHandle;
+struct FExpeditionFloorCheckpoint;
+
+/** 只复制需要暂停的原因。队员背包、待提交字节和本地磁盘错误只由房主持有。 */
+UENUM()
+enum class EExpeditionAutosave : uint8
+{
+    None,
+    BeforeEncounter,
+    RoomCleared,
+    RoomService
+};
 
 /** Opt-in gameplay host, separate from geometry/readiness validation. */
 UCLASS()
@@ -36,10 +51,44 @@ public:
     TObjectPtr<UDungeonRunProfile> Profile;
     UPROPERTY(Replicated, BlueprintReadOnly)
     FGuid RunId;
+    /** 一场远征的磁盘身份与本地图网络请求的 RunId 分开。 */
+    UPROPERTY(Replicated)
+    FGuid ExpeditionId;
+    UPROPERTY(Replicated)
+    bool bExpeditionPartyReady = false;
+    UPROPERTY(Replicated)
+    int32 ExpeditionFloor = 1;
+    /** 仅由房主成功发布或恢复安全点后更新。新世界初始为空，绝不用成员当前所在房间推测。 */
+    UPROPERTY(Replicated)
+    FName CommittedSafeRoom;
+    /** 客人据此暂停操作并显示等待提示。该标识不会写进安全点或继承到下一层。 */
+    UPROPERTY(Replicated)
+    EExpeditionAutosave BlockedAutosave = EExpeditionAutosave::None;
+    /** 本地房主 HUD 请求一次重试。由权威 Tick 重查队伍后执行，客户端没有重试 RPC。 */
+    void RequestAutosaveRetry(const ADungeonRunController& Controller, FGuid DisplayedRun);
+    /** 根据当前保存阶段生成提示，磁盘错误只展示给房主。 */
+    FText GetAutosaveNotice() const;
+    /** 技能激活与独立菜单 RPC 同样遵守存档受阻、回营中的保护，其他地图保持原行为。 */
+    static bool AreExpeditionActionsPaused(const UWorld* World);
+    UPROPERTY(Replicated)
+    FString ExitVoteStatus;
+    UPROPERTY(Replicated)
+    int32 ExitVoteRevision = 0;
+    bool VoteAtExit(ADungeonRunController& Controller, FName Room, bool bDescend, FText& Error);
+    /** 保存当前可重放的安全房，战斗中的中断沿用上一份已提交点。 */
+    bool SaveBeforeCamp(FText& Error, EExpeditionAutosave Source = EExpeditionAutosave::None);
+    /** 正式自动提交才保留失败的快照。回营、入口和换层由各自的交互流程负责。 */
+    bool SaveExpeditionAt(FName RoomId, FText& Error, EExpeditionAutosave Source = EExpeditionAutosave::None);
+    bool SettleExpedition(EExpeditionOutcome Outcome, FText& Error);
     UPROPERTY(Replicated, BlueprintReadOnly)
     EDungeonRunPhase Phase = EDungeonRunPhase::Loading;
     UPROPERTY(Replicated, BlueprintReadOnly)
     TArray<FDungeonRoomProgress> Rooms;
+    // 首个实际清完的普通战斗房持续开放，已帮助的玩家仍可带其他队友回来。
+    UPROPERTY(Replicated)
+    int32 CartographerRoom = INDEX_NONE;
+    // 权威交互、HUD 和本地模型共用房间开放条件。
+    bool IsCartographerAvailable(int32 RoomIndex) const;
     UPROPERTY(Replicated, BlueprintReadOnly)
     TArray<bool> OpenDoors;
     UPROPERTY(Replicated, BlueprintReadOnly)
@@ -69,9 +118,13 @@ public:
     FVector GetRoomCenter(int32 Index) const;
     // 结合玩家身份、存活状态和地图就绪阶段判断操作资格。
     bool CanPlayerAct(const ADungeonRunController* Controller) const;
+    /** 服务器拾取、用药、整理和换装共用。正式远征仅允许已确认的活动成员修改工作库存。 */
+    static bool CanChangeInventory(const AActor* InventoryOwner);
     // 服务器校验身份、局号和距离后分派宝箱、购买、休息及出口事务。
     void HandleInteraction(ADungeonRunController* Controller, FGuid RequestRun, FName Room, EDungeonInteraction Action,
                            int32 OfferIndex);
+    // 校验当前局和探索阶段，重抽提交后立即刷新玩家金币视图。
+    void HandleAugmentReroll(ADungeonRunController* Controller, FGuid OfferRun, int32 OfferSerial);
     // 死亡回调仅催促视图刷新，实际遭遇推进留在逐帧循环。
     void NotifyPlayerDown(ADungeonPlayerCharacter* Player);
     // 在指定世界查找局内导演供战斗和交互入口使用。
@@ -90,13 +143,41 @@ public:
     void RetireSummonedEnemy(AEnemyCharacter* Summoner, AEnemyCharacter* Minion);
 
 private:
+    friend struct FExpeditionCheckpointAdapter;
+    friend struct FExpeditionFloorProbe;
+    friend struct FExpeditionBuildProbe;
+    friend struct FExpeditionFireBoltProbe;
+    friend struct FExpeditionMassCombatProbe;
+    friend struct FExpeditionGuardianProbe;
+    friend struct FExpeditionEconomyProbe;
+    friend struct FExpeditionCombatPerformanceProbe;
     // 回归夹具直接设置遭遇账本，测试真实的延迟生成/碰撞失败与死亡结算入口。
     friend class FDungeonSummonSpawnLifecycleTest;
     friend class FDungeonEliteAffixWaveTest;
     friend class FDungeonEliteProtectionTest;
     // 校验配置，初始化模型与经济服务，绑定实体移除及效果生成监听后进入探索。
     bool InitializeRun();
-    // 等待资源和地图就绪，检查团灭与边界，推进波次并按预算消费生成队列。
+    bool OpenExpedition();
+    bool PrepareExpeditionParty();
+    // 自动保存拒写 → 暂停权威操作 → 房主重试原快照 → 成功后再通知各角色。
+    bool CaptureExpeditionPoint(FExpeditionFloorCheckpoint& Point, FText& Error);
+    bool RetryBlockedAutosave();
+    void ResetBlockedAutosave();
+    // 仅在提交受阻时持有一份值快照，不持有原玩家、物品 Actor 或背包组件。
+    TSharedPtr<FExpeditionFloorCheckpoint> PendingCheckpoint;
+    FText AutosaveError;
+    bool bAutosaveRetryRequested = false;
+    void SendSafePointToOwners();
+    double ExpeditionAdmissionDeadline = 0;
+    // 票据全部确认后才计时；资产/角色初始化的限时沿用该地图的 ReadyTimeout。
+    double ExpeditionAvatarDeadline = 0.0;
+    TMap<FGuid, bool> ExitVotes;
+    FName VoteRoom;
+    double VoteDeadline = 0;
+    // 房主通知客人返回营地后，旧世界等待房主离开期间暂停推进。
+    bool IsHostReturningToCamp() const;
+    void UpdateExitVotes();
+    // 等待资源和地图就绪，检查团灭与边界，推进波次并安排帧内出怪。
     void TickAuthority();
     // 本地生成就绪后创建遭遇门、服务标记及首领范围提示。
     void BuildLocalPresentation();
@@ -107,7 +188,7 @@ private:
     // 按各玩家经济记录与房间状态刷新专属交互视图。
     void UpdatePlayerViews();
     // 初始化房间遭遇和随机数量，设置边界、关闭通道并提交首波。
-    void StartEncounter(int32 Room);
+    void StartEncounter(int32 Room, bool bAlreadySaved = false);
     // 按房间类型提交本波角色和实体目标，并向遭遇模型反馈提交结果。
     bool SpawnWave();
     // 预登记实体目标再放入待生成队列，使等待生成的目标也参与清场判断。
@@ -121,7 +202,7 @@ private:
     // 检查容量并预留目标编号，保存本局与房间身份以防旧请求生效。
     bool QueueActorTarget(TSubclassOf<AEnemyCharacter> Class, float Health, bool bRequired, bool bIsBoss = false,
                           bool bPoolEligible = false, EDungeonEliteAffix EliteAffix = EDungeonEliteAffix::None);
-    // 按数量及耗时预算生成目标，拒绝旧局请求并跳过首领死亡后的可选目标。
+    // 物理与 Mass 当前处理阶段结束后，按数量和耗时预算生成目标。
     void PumpSpawnQueue();
     // 结算金币、复活倒地玩家并清理遭遇，转入探索或胜利。
     void CompleteEncounter();
@@ -159,6 +240,23 @@ private:
     TArray<TObjectPtr<USceneComponent>> Markers;
     UPROPERTY(Transient)
     TObjectPtr<UStaticMeshComponent> PulseMesh;
+    // 仅表现，禁碰撞及导航；导演结束时销毁组件，不进入敌人或掉落系统。
+    UPROPERTY(Transient)
+    TObjectPtr<USkeletalMeshComponent> CartographerVisual;
+    UPROPERTY(EditDefaultsOnly, Category = "Expedition|Cartographer")
+    TObjectPtr<USkeletalMesh> CartographerMesh;
+    UPROPERTY(EditDefaultsOnly, Category = "Expedition|Cartographer")
+    TObjectPtr<UAnimSequence> CartographerIdle;
+    /** 休整房按本机角色的任务阶段显示一位待救居民。表现不参加碰撞、AI 或遭遇计数。 */
+    void UpdateResidentVisual();
+    UPROPERTY(Transient)
+    TObjectPtr<USkeletalMeshComponent> ResidentVisual;
+    UPROPERTY(EditDefaultsOnly, Category = "Expedition|Camp")
+    TObjectPtr<USkeletalMesh> SmithMesh;
+    UPROPERTY(EditDefaultsOnly, Category = "Expedition|Camp")
+    TObjectPtr<USkeletalMesh> TutorMesh;
+    UPROPERTY(EditDefaultsOnly, Category = "Expedition|Camp")
+    TObjectPtr<UAnimSequence> ResidentIdle;
     struct FPendingEnemy
     {
         TSubclassOf<AEnemyCharacter> Class;
@@ -173,6 +271,7 @@ private:
         EDungeonEliteAffix EliteAffix = EDungeonEliteAffix::None;
     };
     TArray<FPendingEnemy> SpawnQueue;
+    FTimerHandle SpawnPumpTimer;
     TSharedPtr<FStreamableHandle> EnemyLoadHandle;
     bool bEnemyLoadRequested = false;
     double EnemyLoadStarted = 0;

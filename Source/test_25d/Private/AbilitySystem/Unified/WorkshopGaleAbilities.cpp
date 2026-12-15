@@ -22,6 +22,8 @@ UWorkshopGaleSweep::UWorkshopGaleSweep()
     ManaCost = 15.f;
     Cooldown = 6.f;
     SpellName = NSLOCTEXT("SkillCards", "GaleSweep", "风压散流");
+    SpellUsage = NSLOCTEXT("SkillCards", "GaleSweepUsage",
+                           "先用水系使敌人潮湿，再指向它们的方向按技能键，将前方扇区内潮湿敌人推开。");
     SpellSummary = NSLOCTEXT("SkillCards", "GaleSweepSummary", "将前方扇区内潮湿的敌人沿施法方向推开。");
 
     const auto& Initializer = FObjectInitializer::Get();

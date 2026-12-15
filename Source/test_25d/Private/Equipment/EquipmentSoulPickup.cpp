@@ -1,4 +1,5 @@
 #include "Equipment/EquipmentSoulPickup.h"
+#include "Game/ExpeditionLocalSettings.h"
 #include "Equipment/EquipmentGenerator.h"
 #include "Backpack/WorldPickupComponent.h"
 #include "Backpack/ItemDefinition.h"
@@ -37,7 +38,8 @@ void UEquipmentSoulLabel::NativeOnInitialized()
 void UEquipmentSoulLabel::SetLabel(const FText& Name)
 {
     if (Text)
-        Text->SetText(FText::Format(NSLOCTEXT("Equipment", "PickupPrompt", "{0}\n[E] 拾取"), Name));
+        Text->SetText(FText::Format(NSLOCTEXT("Equipment", "BoundPickupPrompt", "{0}\n[{1}] 拾取"),
+            Name, UExpeditionLocalSettings::GetGameplayKey(EKeys::E).GetDisplayName()));
 }
 AEquipmentSoulPickup::AEquipmentSoulPickup()
 {

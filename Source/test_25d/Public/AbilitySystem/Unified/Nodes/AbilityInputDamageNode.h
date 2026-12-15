@@ -22,6 +22,9 @@ public:
     EAbilityElement ElementOverride = EAbilityElement::Original;
     UPROPERTY(EditAnywhere, BlueprintReadWrite)
     bool bCaptureLocationAfterDamage = false;
+    /** 追加直接伤害使用同一数值通路，跳过原接触附带的状态与击退配置。 */
+    UPROPERTY(EditAnywhere)
+    bool bDirectDamageOnly = false;
 };
 UCLASS(Transient)
 class TEST_25D_API UAbilityInputDamageNodeExecution : public UAbilityNodeExecution

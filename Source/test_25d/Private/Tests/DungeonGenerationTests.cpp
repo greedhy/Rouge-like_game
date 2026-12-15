@@ -141,17 +141,20 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FDungeonBarrierRules, "test_25d.DungeonGenerati
 bool FDungeonBarrierRules::RunTest(const FString&)
 {
     const FGuid Generation(1, 2, 3, 4);
+    // 纯屏障只需要两个可实例化的对象标识。UE 5.8 会拒绝直接构造抽象 UObject。
+    const FObjectKey First(NewObject<UDungeonGenerationProfile>());
+    const FObjectKey Second(NewObject<UDungeonGenerationProfile>());
     FDungeonReadyBarrier Barrier;
     Barrier.Reset(Generation, TEXT("layout-a"), 2);
     TestFalse(TEXT("No clients cannot release gate"), Barrier.IsReady());
-    TestFalse(TEXT("Unknown identity rejected"), Barrier.Acknowledge(-1, Generation, TEXT("layout-a")));
-    TestFalse(TEXT("Old generation rejected"), Barrier.Acknowledge(1, FGuid(4, 3, 2, 1), TEXT("layout-a")));
-    TestFalse(TEXT("Wrong layout rejected"), Barrier.Acknowledge(1, Generation, TEXT("layout-b")));
-    TestTrue(TEXT("First player accepted"), Barrier.Acknowledge(1, Generation, TEXT("layout-a")));
-    Barrier.Acknowledge(1, Generation, TEXT("layout-a"));
+    TestFalse(TEXT("Unknown identity rejected"), Barrier.Acknowledge(FObjectKey(), Generation, TEXT("layout-a")));
+    TestFalse(TEXT("Old generation rejected"), Barrier.Acknowledge(First, FGuid(4, 3, 2, 1), TEXT("layout-a")));
+    TestFalse(TEXT("Wrong layout rejected"), Barrier.Acknowledge(First, Generation, TEXT("layout-b")));
+    TestTrue(TEXT("First player accepted"), Barrier.Acknowledge(First, Generation, TEXT("layout-a")));
+    Barrier.Acknowledge(First, Generation, TEXT("layout-a"));
     TestEqual(TEXT("Duplicate is counted once"), Barrier.NumReady(), 1);
     TestFalse(TEXT("One player cannot release two-player gate"), Barrier.IsReady());
-    TestTrue(TEXT("Second player accepted"), Barrier.Acknowledge(2, Generation, TEXT("layout-a")));
+    TestTrue(TEXT("Second player accepted"), Barrier.Acknowledge(Second, Generation, TEXT("layout-a")));
     TestTrue(TEXT("Both players release gate"), Barrier.IsReady());
     Barrier.Reset(FGuid(5, 6, 7, 8), TEXT("layout-c"), 2);
     TestFalse(TEXT("Next generation discards old acknowledgements"), Barrier.IsReady());

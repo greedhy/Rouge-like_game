@@ -2,6 +2,7 @@
 #pragma once
 
 #include "AbilitySystem/Unified/AbilityNodeExecution.h"
+#include "AbilitySystem/Unified/AbilityElementalExposure.h"
 #include "Components/ActorComponent.h"
 #include "AbilityTraditionalNodeExecutions.generated.h"
 
@@ -17,6 +18,8 @@ class TEST_25D_API UAbilityActorProjectileContext : public UObject
 public:
     bool bOverridePitch = false;
     float PitchOverride = 0.f;
+    /** 从此次正式火球冻结图读取，只影响飞行及接触表现，不改伤害元素。 */
+    EAbilityElement BoltVisual = EAbilityElement::Original;
 };
 
 /** 原投射物配置；配置动作不会提交GA，也不会替代投射物自己的碰撞/伤害实现。 */

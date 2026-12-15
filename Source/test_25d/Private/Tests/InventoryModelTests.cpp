@@ -83,6 +83,13 @@ namespace
         APawn* Pawn = nullptr;
         UAbilitySystemComponent* AbilitySystem = nullptr;
     };
+
+    // 消耗入口先询问所在世界的远征状态。测试夹具需要与目标 Pawn 同处一个有效的服务器世界。
+    UBackpackComponent* SpawnUsableBackpack(const FInventoryTestPawn& Target)
+    {
+        auto* State = Target.World->SpawnActor<AMyPlayerState>();
+        return State ? State->GetBackpackComponent() : nullptr;
+    }
 } // namespace
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInventoryInitializesStableSlots, "test_25d.Inventory.InitializesStableSlots",
@@ -281,9 +288,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInventoryRejectsInvalidOrEffectlessUseWithoutC
 /** 执行 test_25d.Inventory.RejectsInvalidOrEffectlessUseWithoutConsumption 回归，失败信息由下方断言交给自动化框架收集。 */
 bool FInventoryRejectsInvalidOrEffectlessUseWithoutConsumption::RunTest(const FString& Parameters)
 {
-    AMyPlayerState* State = NewObject<AMyPlayerState>();
-    UBackpackComponent* Component = State->GetBackpackComponent();
     FInventoryTestPawn Target;
+    UBackpackComponent* Component = SpawnUsableBackpack(Target);
+    if (!TestNotNull(TEXT("Backpack belongs to a live authority"), Component))
+    {
+        return false;
+    }
     UItemDefinition* Potion = NewObject<UItemDefinition>();
     Potion->bUsable = true;
 
@@ -301,13 +311,18 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInventoryDoesNotConsumeWhenEffectApplicationFa
 /** 执行 test_25d.Inventory.DoesNotConsumeWhenEffectApplicationFails 回归，失败信息由下方断言交给自动化框架收集。 */
 bool FInventoryDoesNotConsumeWhenEffectApplicationFails::RunTest(const FString& Parameters)
 {
-    AMyPlayerState* State = NewObject<AMyPlayerState>();
-    UBackpackComponent* Component = State->GetBackpackComponent();
     FInventoryTestPawn Target;
+    UBackpackComponent* Component = SpawnUsableBackpack(Target);
+    if (!TestNotNull(TEXT("Backpack belongs to a live authority"), Component))
+    {
+        return false;
+    }
+    int32 RejectedApplications = 0;
     FGameplayEffectApplicationQuery RejectEffect;
     RejectEffect.BindLambda(
-        [](const FActiveGameplayEffectsContainer&, const FGameplayEffectSpec&)
+        [&RejectedApplications](const FActiveGameplayEffectsContainer&, const FGameplayEffectSpec&)
         {
+            ++RejectedApplications;
             return false;
         });
     Target.AbilitySystem->GameplayEffectApplicationQueries.Add(MoveTemp(RejectEffect));
@@ -317,6 +332,7 @@ bool FInventoryDoesNotConsumeWhenEffectApplicationFails::RunTest(const FString& 
 
     TestTrue(TEXT("Authority adds the item with a rejected effect"), Component->TryAddItem(Potion, 1).bSucceeded);
     TestFalse(TEXT("Rejected effect does not consume"), Component->TryUseItemForPawn(0, Target.Pawn));
+    TestEqual(TEXT("The request reached the GAS application query"), RejectedApplications, 1);
     TestEqual(TEXT("Rejected effect retains stack"), Component->GetInventoryModel()->GetSlots()[0].Quantity, 1);
     return true;
 }
@@ -328,9 +344,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInventoryConsumesWhenInstantEffectSucceeds,
 /** 执行 test_25d.Inventory.ConsumesWhenInstantEffectSucceeds 回归，失败信息由下方断言交给自动化框架收集。 */
 bool FInventoryConsumesWhenInstantEffectSucceeds::RunTest(const FString& Parameters)
 {
-    AMyPlayerState* State = NewObject<AMyPlayerState>();
-    UBackpackComponent* Component = State->GetBackpackComponent();
     FInventoryTestPawn Target;
+    UBackpackComponent* Component = SpawnUsableBackpack(Target);
+    if (!TestNotNull(TEXT("Backpack belongs to a live authority"), Component))
+    {
+        return false;
+    }
     UItemDefinition* Potion = NewObject<UItemDefinition>();
     Potion->bUsable = true;
     Potion->UseEffect = UInventoryTestInstantGameplayEffect::StaticClass();
@@ -348,9 +367,12 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FInventoryConsumesWhenDurationEffectSucceeds,
 /** 执行 test_25d.Inventory.ConsumesWhenDurationEffectSucceeds 回归，失败信息由下方断言交给自动化框架收集。 */
 bool FInventoryConsumesWhenDurationEffectSucceeds::RunTest(const FString& Parameters)
 {
-    AMyPlayerState* State = NewObject<AMyPlayerState>();
-    UBackpackComponent* Component = State->GetBackpackComponent();
     FInventoryTestPawn Target;
+    UBackpackComponent* Component = SpawnUsableBackpack(Target);
+    if (!TestNotNull(TEXT("Backpack belongs to a live authority"), Component))
+    {
+        return false;
+    }
     UItemDefinition* Potion = NewObject<UItemDefinition>();
     Potion->bUsable = true;
     Potion->UseEffect = UInventoryTestDurationGameplayEffect::StaticClass();

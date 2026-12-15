@@ -67,10 +67,10 @@ namespace AbilityRuntimeRecipeDeveloperLifecycleTests
                 return false;
             }
             FGameplayAbilitySpec Formal(Definition->Base.AbilityClass, 4, INDEX_NONE, State);
-            Formal.DynamicAbilityTags.AddTag(FMyGameplayTags::Get().InputTag_LMB);
-            Formal.DynamicAbilityTags.AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
+            Formal.GetDynamicSpecSourceTags().AddTag(FMyGameplayTags::Get().InputTag_LMB);
+            Formal.GetDynamicSpecSourceTags().AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
             FormalHandle = ASC->GiveAbility(Formal);
-            FormalTags = ASC->FindAbilitySpecFromHandle(FormalHandle)->DynamicAbilityTags;
+            FormalTags = ASC->FindAbilitySpecFromHandle(FormalHandle)->GetDynamicSpecSourceTags();
             if (!Developer->BeginPreview(Definition->DefinitionId, Error))
             {
                 return false;
@@ -137,7 +137,7 @@ namespace AbilityRuntimeRecipeDeveloperLifecycleTests
             if (Test.TestNotNull(TEXT("Permanent grant of the same GA class remains"), Formal))
             {
                 Test.TestEqual(TEXT("Permanent level remains unchanged"), Formal->Level, 4);
-                Test.TestTrue(TEXT("Permanent slot/status remain unchanged"), Formal->DynamicAbilityTags == FormalTags);
+                Test.TestTrue(TEXT("Permanent slot/status remain unchanged"), Formal->GetDynamicSpecSourceTags() == FormalTags);
                 Test.TestEqual(TEXT("Permanent source remains PlayerState"), Formal->SourceObject.Get(),
                                static_cast<UObject*>(State));
             }

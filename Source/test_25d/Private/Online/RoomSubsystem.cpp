@@ -7,9 +7,17 @@
  */
 #include "Online/RoomSubsystem.h"
 #include "Online/RoomLobby.h"
+#include "Camp/CampSanctuary.h"
+#include "Roguelike/ExpeditionDeparture.h"
+#include "Roguelike/ExpeditionSession.h"
+#include "Roguelike/ExpeditionRecovery.h"
+#include "Roguelike/ExpeditionMemberIdentity.h"
+#include "Game/ExpeditionCamp.h"
+#include "Game/CampSupplies.h"
 #include "Game/MyGameInstance.h"
 #include "GameFramework/PlayerController.h"
 #include "Kismet/GameplayStatics.h"
+#include "Kismet/KismetSystemLibrary.h"
 #include "OnlineSubsystemUtils.h"
 #include "Misc/SecureHash.h"
 #include "Misc/PackageName.h"
@@ -24,6 +32,12 @@
 void TickRoomNetworkProbe(URoomSubsystem* Rooms);
 #endif
 const FName URoomSubsystem::ProtocolKey(TEXT("ROOM_PROTOCOL"));
+const FName URoomSubsystem::ContentVersionKey(TEXT("ROOM_CONTENT_VERSION"));
+// 参与票据、安全点与终局回执改变了双方的 RPC 契约，两端必须使用同一协议。
+// 个人远征视图和终局 RPC 增加委托字段。旧版本不能混连，磁盘存档仍按原内容版本读取。
+// 大厅回复新增个人安全点清单。只升级联机协议，角色与远征日志的内容版本保持不变。
+// 大厅开始复制真实角色及其地面引用。只拒绝旧联机端，继续读取原来的内容版本和安全点。
+const FString URoomSubsystem::CurrentProtocol(TEXT("test25d-lan-v9"));
 const FName URoomSubsystem::PasswordKey(TEXT("ROOM_PASSWORD_HASH"));
 const FName URoomSubsystem::OpenKey(TEXT("ROOM_OPEN"));
 
@@ -63,6 +77,7 @@ bool URoomSubsystem::IsValidPassword(const FString& P)
 FString URoomSubsystem::PasswordFingerprint(const FString& P)
 {
     // Discovery identifier, not an internet authentication scheme. Admission is checked again by the server.
+    // 保持密码指纹算法稳定，发现旧版同密码房间时才能解释版本不相容。
     FTCHARToUTF8 Bytes(*(TEXT("test25d-lan-v1:") + P));
     return FSHA1::HashBuffer(Bytes.Get(), Bytes.Length()).ToString();
 }
@@ -70,21 +85,56 @@ FString URoomSubsystem::GeneratePassword()
 {
     return FString::Printf(TEXT("%06u"), GetTypeHash(FGuid::NewGuid()) % 1000000);
 }
+int32 URoomSubsystem::GetContentVersion()
+{
+    return GetDefault<URoomSubsystem>()->ExpeditionContentVersion;
+}
+
+FString URoomSubsystem::GetJoinVersionOptions()
+{
+    return FString::Printf(TEXT("?RoomProtocol=%s?RoomContentVersion=%d"), *CurrentProtocol, GetContentVersion());
+}
+
+bool URoomSubsystem::HasCompatibleJoinVersion(const FString& Options)
+{
+    // 对原始十进制文本做精确比较，拒绝空缺、前后缀和转换为零的无效输入。
+    return GetContentVersion() > 0 &&
+           UGameplayStatics::ParseOption(Options, TEXT("RoomProtocol")) == CurrentProtocol &&
+           UGameplayStatics::ParseOption(Options, TEXT("RoomContentVersion")) == FString::FromInt(GetContentVersion());
+}
+
 TArray<int32> URoomSubsystem::MatchingRoomIndices(const TArray<FOnlineSessionSearchResult>& Results,
-                                                  const FString& Password)
+                                                  const FString& Password, bool* bOutVersionMismatch)
 {
     TArray<int32> Matches;
     const FString Fingerprint = PasswordFingerprint(Password);
+    bool bVersionMismatch = false;
     for (int32 I = 0; I < Results.Num(); ++I)
     {
         const auto& R = Results[I];
         FString Protocol, Hash;
         bool Open = false;
-        R.Session.SessionSettings.Get(ProtocolKey, Protocol);
         R.Session.SessionSettings.Get(PasswordKey, Hash);
         R.Session.SessionSettings.Get(OpenKey, Open);
-        if (Protocol == TEXT("test25d-lan-v1") && Hash == Fingerprint && Open && R.Session.NumOpenPublicConnections > 0)
+        if (Hash != Fingerprint || !Open || R.Session.NumOpenPublicConnections <= 0)
+        {
+            continue;
+        }
+        int32 Version = 0;
+        R.Session.SessionSettings.Get(ProtocolKey, Protocol);
+        R.Session.SessionSettings.Get(ContentVersionKey, Version);
+        if (Protocol == CurrentProtocol && Version > 0 && Version == GetContentVersion())
+        {
             Matches.Add(I);
+        }
+        else
+        {
+            bVersionMismatch = true;
+        }
+    }
+    if (bOutVersionMismatch)
+    {
+        *bOutVersionMismatch = bVersionMismatch;
     }
     return Matches;
 }
@@ -152,6 +202,18 @@ void URoomSubsystem::ClearSessionDelegates()
     UpdateHandle.Reset();
     DestroyHandle.Reset();
 }
+bool URoomSubsystem::CanUseLegacyCharacter()
+{
+    const auto* Game = Cast<UMyGameInstance>(GetGameInstance());
+    FText Error;
+    if (Game && !FExpeditionRecovery::IsCharacterFree(Game->SelectedCharacterId, Error))
+    {
+        Fail(Error);
+        return false;
+    }
+    return true;
+}
+
 void URoomSubsystem::StartSinglePlayer()
 {
     if (IsBusy())
@@ -161,10 +223,233 @@ void URoomSubsystem::StartSinglePlayer()
         Fail(LOCTEXT("SelectSave", "请先选择一个有效存档。"));
         return;
     }
+    if (!CanUseLegacyCharacter())
+    {
+        return;
+    }
     bSwordShieldTrial = false;
     bStanderTrial = false;
     ClearError();
     DestroyThen(EAfterDestroy::Single);
+}
+void URoomSubsystem::StartSingleExpedition()
+{
+    BeginSingleExpedition({});
+}
+
+bool URoomSubsystem::PrepareDeparture(FGuid ResumeId, int32 Floor, bool bInLobby)
+{
+    const auto* Game = Cast<UMyGameInstance>(GetGameInstance());
+    FText Error;
+    const auto* Ticket = Game ? UExpeditionSessionSubsystem::ReadTicket(Game->SelectedCharacterId, Error) : nullptr;
+    if (!Game || !Game->SelectedCharacterId.IsValid() || !Error.IsEmpty() ||
+        (Ticket && !Ticket->bClosed && Ticket->Expedition != ResumeId))
+    {
+        Fail(Error.IsEmpty() ? LOCTEXT("ResolveTicket", "请先选择角色，或在远征记录中处理该角色已有的远征。") : Error, bInLobby);
+        return false;
+    }
+    PendingExpeditionId = ResumeId.IsValid() ? ResumeId : FGuid::NewGuid();
+    const auto* Journal = ResumeId.IsValid() ? UExpeditionSessionSubsystem::ReadJournal(ResumeId) : nullptr;
+    if (ResumeId.IsValid() && (!Journal || !ExpeditionMemberIdentity::CheckLocalHost(*Game, *Journal, Error)))
+    {
+        Fail(Error.IsEmpty() ? LOCTEXT("MissingExpeditionJournal", "无法读取原房主日志。") : Error, bInLobby);
+        return false;
+    }
+    if (bInLobby)
+    {
+        for (auto It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+        {
+            const auto* Guest = Cast<ARoomLobbyController>(It->Get());
+            if (Guest && !Guest->IsLocalController() && !Guest->MatchesExpeditionRoster(PendingExpeditionId, Journal))
+            {
+                Fail(LOCTEXT("WrongReadyCharacter", "队员的角色或活动远征不匹配。请先处理原远征记录，再用正确的角色准备。"), true);
+                return false;
+            }
+        }
+    }
+    PendingExpeditionFloor = Floor;
+    bResumeExpedition = ResumeId.IsValid();
+    return true;
+}
+
+void URoomSubsystem::ResumeExpedition()
+{
+    if (IsBusy() || !GetWorld() || GetWorld()->GetNetMode() == NM_Client)
+    {
+        return;
+    }
+    const bool bLobby = State == ERoomFlowState::InLobby;
+    const auto* Game = Cast<UMyGameInstance>(GetGameInstance());
+    FText Error;
+    const auto* Ticket = Game ? UExpeditionSessionSubsystem::ReadTicket(Game->SelectedCharacterId, Error) : nullptr;
+    const auto* Journal = Ticket && Ticket->bHost && !Ticket->bClosed
+                              ? UExpeditionSessionSubsystem::ReadJournal(Ticket->Expedition) : nullptr;
+    auto* Lobby = bLobby ? GetWorld()->GetGameState<ARoomLobbyGameState>() : nullptr;
+    if (!Journal || Journal->Outcome != EExpeditionOutcome::Active ||
+        Journal->PartySize != (Lobby ? Lobby->PlayerArray.Num() : 1))
+    {
+        Fail(Error.IsEmpty() ? LOCTEXT("ResumeParty", "请使用原房主角色，并召齐原远征队员后继续。") : Error, bLobby);
+        return;
+    }
+    const int32 Floor = Journal->DestinationFloor ? Journal->DestinationFloor : Journal->Floor.Number;
+    const int32 Seed = Journal->DestinationFloor ? Journal->DestinationSeed : Journal->Floor.Seed;
+    if (bLobby)
+    {
+        // 续局难度由原日志固定。恢复原选择后等待队友重新确认。
+        if (Lobby && Lobby->bVeteranBounty != Journal->Floor.Content.bVeteranBounty)
+        {
+            Lobby->SelectBountyMode(Game->GetFirstLocalPlayerController(), Journal->Floor.Content.bVeteranBounty);
+            Fail(LOCTEXT("ResumeBountyMode", "已恢复原远征的难度，请队员重新准备后继续。"), true);
+            return;
+        }
+        BeginRoomExpedition(Seed, Journal->Expedition, Floor);
+    }
+    else
+    {
+        BeginSingleExpedition(Seed, Journal->Expedition, Floor);
+    }
+}
+
+void URoomSubsystem::BeginSingleExpedition(TOptional<int32> ChartSeed, FGuid ResumeId, int32 Floor, bool bVeteran)
+{
+    if (IsBusy() || State == ERoomFlowState::InLobby)
+    {
+        return;
+    }
+    if (!HasSelection())
+    {
+        Fail(LOCTEXT("SelectExpeditionSave", "请先选择出征的角色。"));
+        return;
+    }
+    if (!FPackageName::DoesPackageExist(ExpeditionDeparture::MapPackage))
+    {
+        Fail(LOCTEXT("MissingExpeditionMap", "缺少远征地图，请检查游戏资源。"));
+        return;
+    }
+    if (!PrepareDeparture(ResumeId, Floor, false))
+    {
+        return;
+    }
+    PendingChartSeed = ChartSeed;
+    bPendingVeteran = bVeteran;
+    ClearError();
+    DestroyThen(EAfterDestroy::SingleExpedition);
+}
+
+void URoomSubsystem::StartChartExpedition()
+{
+    if (IsBusy() || !GetWorld() || GetWorld()->GetNetMode() == NM_Client)
+    {
+        return;
+    }
+    const bool bInLobby = State == ERoomFlowState::InLobby;
+    if (bInLobby && !bHosting)
+    {
+        return;
+    }
+    const auto* Game = Cast<UMyGameInstance>(GetGameInstance());
+    FText Error;
+    int32 Seed = 0;
+    // 按钮显示的是进入对话时的快照。提交时从当前所选角色再读一次，避免跨角色使用旧图。
+    if (!Game || !ExpeditionCamp::FindChart(*Game, Seed, Error))
+    {
+        Fail(Error.IsEmpty() ? LOCTEXT("NoChart", "请先在远征中找回绘图师。") : Error, bInLobby);
+        return;
+    }
+    if (bInLobby)
+    {
+        BeginRoomExpedition(Seed);
+    }
+    else if (GetWorld()->GetNetMode() == NM_Standalone)
+    {
+        BeginSingleExpedition(Seed);
+    }
+}
+
+// 固定支路图只复用普通远征的种子入口。大厅难度不能在其他成员准备后被悄悄改变。
+void URoomSubsystem::StartBranchExpedition()
+{
+    if (IsBusy() || !GetWorld() || GetWorld()->GetNetMode() == NM_Client)
+    {
+        return;
+    }
+    const bool bInLobby = State == ERoomFlowState::InLobby;
+    auto* Game = Cast<UMyGameInstance>(GetGameInstance());
+    const auto* Lobby = GetWorld()->GetGameState<ARoomLobbyGameState>();
+    if (!Game || (bInLobby && (!bHosting || !Lobby || !Lobby->CanManage(Game->GetFirstLocalPlayerController()))) ||
+        (!bInLobby && (State != ERoomFlowState::Idle || GetWorld()->GetNetMode() != NM_Standalone)))
+    {
+        return;
+    }
+    if (bInLobby && Lobby->bVeteranBounty)
+    {
+        Fail(LOCTEXT("BranchNormalOnly", "请先取消悬赏勘测，再选择支路图。"), true);
+        return;
+    }
+    if (!CampSupplies::HasBranchChart(*Game))
+    {
+        Fail(LOCTEXT("BranchNotOwned", "请先找回绘图师，在整备与居民商品中兑换支路图。"), bInLobby);
+        return;
+    }
+    if (bInLobby)
+    {
+        BeginRoomExpedition(CampSupplies::BranchSeed);
+    }
+    else
+    {
+        BeginSingleExpedition(CampSupplies::BranchSeed);
+    }
+}
+
+void URoomSubsystem::ChooseVeteranChart()
+{
+    if (IsBusy() || !GetWorld() || GetWorld()->GetNetMode() == NM_Client)
+    {
+        return;
+    }
+    auto* Game = Cast<UMyGameInstance>(GetGameInstance());
+    const bool bLobby = State == ERoomFlowState::InLobby;
+    auto* Lobby = bLobby ? GetWorld()->GetGameState<ARoomLobbyGameState>() : nullptr;
+    if (bLobby && (!bHosting || !Lobby || !Game || !Lobby->CanManage(Game->GetFirstLocalPlayerController())))
+    {
+        return;
+    }
+    if (Lobby && Lobby->bVeteranBounty)
+    {
+        Lobby->SelectBountyMode(Game->GetFirstLocalPlayerController(), false);
+        return;
+    }
+    FText Error;
+    int32 Seed = 0;
+    const auto* Ticket = Game ? UExpeditionSessionSubsystem::ReadTicket(Game->SelectedCharacterId, Error) : nullptr;
+    if (!Ticket || !Ticket->bClosed || !Ticket->CanLeadBounty() || !ExpeditionCamp::FindChart(*Game, Seed, Error))
+    {
+        Fail(Error.IsEmpty() ? LOCTEXT("VeteranLocked", "请先找回绘图师，完成第二层守关撤离并结算当前远征。") : Error, bLobby);
+        return;
+    }
+    if (Lobby)
+    {
+        Lobby->SelectBountyMode(Game->GetFirstLocalPlayerController(), true);
+    }
+    else
+    {
+        BeginSingleExpedition(Seed, {}, 1, true);
+    }
+}
+
+void URoomSubsystem::LeaveCamp(bool bQuitGame)
+{
+    if (State != ERoomFlowState::Idle || !GetWorld() || GetWorld()->GetNetMode() != NM_Standalone)
+    {
+        return;
+    }
+    if (!bQuitGame && !FPackageName::DoesPackageExist(TEXT("/Game/levels/MainMenu")))
+    {
+        Fail(LOCTEXT("TitleMissing", "无法找到标题地图，请检查游戏资源。"));
+        return;
+    }
+    ClearError();
+    DestroyThen(bQuitGame ? EAfterDestroy::Quit : EAfterDestroy::Title);
 }
 void URoomSubsystem::StartSwordShieldTrial()
 {
@@ -173,6 +458,10 @@ void URoomSubsystem::StartSwordShieldTrial()
     if (!HasSelection())
     {
         Fail(LOCTEXT("SelectSwordSave", "请先选择一个有效存档。"));
+        return;
+    }
+    if (!CanUseLegacyCharacter())
+    {
         return;
     }
     bSwordShieldTrial = true;
@@ -188,6 +477,10 @@ void URoomSubsystem::StartStanderTrial()
     if (!HasSelection())
     {
         Fail(LOCTEXT("SelectStanderSave", "请先选择一个有效存档。"));
+        return;
+    }
+    if (!CanUseLegacyCharacter())
+    {
         return;
     }
     bSwordShieldTrial = false;
@@ -278,6 +571,24 @@ void URoomSubsystem::ContinueAfterDestroy()
     case EAfterDestroy::Single:
         OpenSinglePlayer();
         break;
+    case EAfterDestroy::SingleExpedition:
+        bReturnToMode = false;
+        SetState(ERoomFlowState::Starting, 30);
+        UGameplayStatics::OpenLevel(this, FName(ExpeditionDeparture::MapPackage), true,
+                                    ExpeditionDeparture::MakeOptions(1, PendingChartSeed, PendingExpeditionId, PendingExpeditionFloor, bResumeExpedition, bPendingVeteran));
+        PendingChartSeed.Reset();
+        break;
+    case EAfterDestroy::Title:
+        bReturnToMode = false;
+        SetState(ERoomFlowState::Idle);
+        UGameplayStatics::OpenLevel(this, TEXT("/Game/levels/MainMenu"), true);
+        break;
+    case EAfterDestroy::Quit:
+        bReturnToMode = false;
+        SetState(ERoomFlowState::Idle);
+        UKismetSystemLibrary::QuitGame(this, GetGameInstance()->GetFirstLocalPlayerController(), EQuitPreference::Quit,
+                                       false);
+        break;
     case EAfterDestroy::Return:
         OpenLoadMenu();
         break;
@@ -287,14 +598,20 @@ void URoomSubsystem::ContinueAfterDestroy()
 }
 void URoomSubsystem::BeginCreate()
 {
+    if (GetContentVersion() <= 0)
+    {
+        Fail(LOCTEXT("InvalidContentVersion", "本机远征内容版本无效，请核对游戏配置。"));
+        return;
+    }
     FOnlineSessionSettings S;
     S.bIsLANMatch = true;
-    S.NumPublicConnections = FMath::Clamp(MaxPlayers, 2, 8);
+    S.NumPublicConnections = FMath::Clamp(MaxPlayers, 1, ExpeditionDeparture::MaxPartySize);
     S.bShouldAdvertise = true;
     S.bAllowJoinInProgress = true;
     S.bUsesPresence = false;
     S.bUseLobbiesIfAvailable = false;
-    S.Set(ProtocolKey, FString(TEXT("test25d-lan-v1")), EOnlineDataAdvertisementType::ViaOnlineServiceAndPing);
+    S.Set(ProtocolKey, CurrentProtocol, EOnlineDataAdvertisementType::ViaOnlineServiceAndPing);
+    S.Set(ContentVersionKey, GetContentVersion(), EOnlineDataAdvertisementType::ViaOnlineServiceAndPing);
     S.Set(PasswordKey, PasswordFingerprint(PendingPassword), EOnlineDataAdvertisementType::ViaOnlineServiceAndPing);
     S.Set(OpenKey, true, EOnlineDataAdvertisementType::ViaOnlineServiceAndPing);
     SetState(ERoomFlowState::Creating, 20);
@@ -348,10 +665,18 @@ void URoomSubsystem::Found(bool bSuccess)
         Fail(LOCTEXT("SearchFailed", "搜索房间失败，请确认已连接同一局域网。"));
         return;
     }
-    const TArray<int32> Matches = MatchingRoomIndices(Search->SearchResults, PendingPassword);
+    bool bVersionMismatch = false;
+    const TArray<int32> Matches = MatchingRoomIndices(Search->SearchResults, PendingPassword, &bVersionMismatch);
     if (Matches.Num() == 0)
     {
-        Fail(LOCTEXT("NotFound", "未找到可加入的房间。请检查密码，确认房间未满且尚未开始游戏。"));
+        if (bVersionMismatch)
+        {
+            Fail(LOCTEXT("VersionMismatch", "游戏或远征内容版本不同，请与房主使用同一版本后重试。"));
+        }
+        else
+        {
+            Fail(LOCTEXT("NotFound", "未找到可加入的房间。请检查密码，确认房间未满且尚未开始游戏。"));
+        }
         return;
     }
     if (Matches.Num() > 1)
@@ -381,18 +706,19 @@ void URoomSubsystem::Joined(FName Name, EOnJoinSessionCompleteResult::Type Resul
     const auto* GI = Cast<UMyGameInstance>(GetGameInstance());
     const bool bStander = GI && GI->GetSelectedProfession() == EPlayerProfession::Stander;
     const FString ProfessionOption = bStander ? TEXT("?PlayerProfession=Stander") : TEXT("?PlayerProfession=Mage");
-    PC->ClientTravel(Address + TEXT("?RoomPassword=") + PendingPassword + ProfessionOption, TRAVEL_Absolute);
+    PC->ClientTravel(Address + TEXT("?RoomPassword=") + PendingPassword + ProfessionOption + GetJoinVersionOptions(),
+                     TRAVEL_Absolute);
 }
 bool URoomSubsystem::AuthorizeIncoming(const FString& Options, int32 PlayerCount, FString& Error) const
 {
     if (!bHosting)
         return true;
-    if (!bAcceptingPlayers)
+    if (!bAcceptingPlayers || State == ERoomFlowState::Starting)
     {
         Error = TEXT("room_started");
         return false;
     }
-    if (PlayerCount >= FMath::Clamp(MaxPlayers, 2, 8))
+    if (PlayerCount >= FMath::Clamp(MaxPlayers, 1, ExpeditionDeparture::MaxPartySize))
     {
         Error = TEXT("room_full");
         return false;
@@ -400,6 +726,11 @@ bool URoomSubsystem::AuthorizeIncoming(const FString& Options, int32 PlayerCount
     if (UGameplayStatics::ParseOption(Options, TEXT("RoomPassword")) != HostPassword)
     {
         Error = TEXT("room_password_invalid");
+        return false;
+    }
+    if (!HasCompatibleJoinVersion(Options))
+    {
+        Error = TEXT("room_version_mismatch");
         return false;
     }
     return true;
@@ -417,7 +748,7 @@ void URoomSubsystem::PublishLobby()
         if (auto* GS = GetWorld()->GetGameState<ARoomLobbyGameState>())
         {
             GS->RoomPassword = HostPassword;
-            GS->Capacity = FMath::Clamp(MaxPlayers, 2, 8);
+            GS->Capacity = FMath::Clamp(MaxPlayers, 1, ExpeditionDeparture::MaxPartySize);
             GS->ForceNetUpdate();
         }
     OnChanged.Broadcast();
@@ -454,18 +785,38 @@ void URoomSubsystem::ChangeRoomPassword(const FString& Password)
 }
 void URoomSubsystem::StartRoomGame()
 {
-    if (IsBusy() || !bHosting || !GetWorld())
-        return;
-    auto* GS = GetWorld()->GetGameState<ARoomLobbyGameState>();
-    if (!GS || !GS->CanManage(GetGameInstance()->GetFirstLocalPlayerController()))
-        return;
-    if (!FPackageName::DoesPackageExist(GetDefaultMapPackage()))
+    const auto* Lobby = GetWorld() ? GetWorld()->GetGameState<ARoomLobbyGameState>() : nullptr;
+    if (Lobby && Lobby->bVeteranBounty)
     {
-        Fail(LOCTEXT("MissingMap", "默认游戏地图不存在，请检查地图配置。"), true);
+        StartChartExpedition();
+    }
+    else
+    {
+        BeginRoomExpedition({});
+    }
+}
+
+void URoomSubsystem::BeginRoomExpedition(TOptional<int32> ChartSeed, FGuid ResumeId, int32 Floor)
+{
+    if (IsBusy() || !bHosting || !GetWorld())
+    {
+        return;
+    }
+    auto* GS = GetWorld()->GetGameState<ARoomLobbyGameState>();
+    if (!GS || !GS->CanStartRoom(GetGameInstance()->GetFirstLocalPlayerController()))
+    {
+        Fail(LOCTEXT("PartyNotReady", "请等待所有队员准备后再出征。"), true);
+        return;
+    }
+    if (!FPackageName::DoesPackageExist(ExpeditionDeparture::MapPackage))
+    {
+        Fail(LOCTEXT("MissingExpeditionMap", "缺少远征地图，请检查游戏资源。"), true);
         return;
     }
     if (!EnsureSessions())
+    {
         return;
+    }
     const auto* Existing = Sessions->GetSessionSettings(NAME_GameSession);
     if (!Existing)
         return;
@@ -473,6 +824,12 @@ void URoomSubsystem::StartRoomGame()
     Settings.bShouldAdvertise = false;
     Settings.bAllowJoinInProgress = false;
     Settings.Set(OpenKey, false, EOnlineDataAdvertisementType::ViaOnlineServiceAndPing);
+    StartingRosterRevision = GS->GetReadinessRevision();
+    if (!PrepareDeparture(ResumeId, Floor, true))
+    {
+        return;
+    }
+    PendingChartSeed = ChartSeed;
     ClearError();
     SetState(ERoomFlowState::Starting, 30);
     UpdateHandle = Sessions->AddOnUpdateSessionCompleteDelegate_Handle(
@@ -482,10 +839,25 @@ void URoomSubsystem::StartRoomGame()
 }
 void URoomSubsystem::Updated(FName Name, bool bSuccess)
 {
-    if (Name != NAME_GameSession || (State != ERoomFlowState::Updating && State != ERoomFlowState::Starting))
+    if (Name != NAME_GameSession ||
+        (State != ERoomFlowState::Updating && State != ERoomFlowState::Starting && State != ERoomFlowState::Reopening))
+    {
         return;
+    }
     Sessions->ClearOnUpdateSessionCompleteDelegate_Handle(UpdateHandle);
     UpdateHandle.Reset();
+    if (State == ERoomFlowState::Reopening)
+    {
+        bAcceptingPlayers = bSuccess;
+        if (!bSuccess)
+        {
+            Fail(LOCTEXT("ReopenFailed", "无法恢复房间公告，请离开后重新创建房间。"), true);
+            return;
+        }
+        SetState(ERoomFlowState::InLobby);
+        PublishLobby();
+        return;
+    }
     if (!bSuccess)
     {
         Fail(LOCTEXT("UpdateFailed", "房间更新失败，请重试。"), true);
@@ -498,26 +870,66 @@ void URoomSubsystem::Updated(FName Name, bool bSuccess)
         PublishLobby();
         return;
     }
-    bAcceptingPlayers = false;
-    if (auto* GS = GetWorld()->GetGameState<ARoomLobbyGameState>())
+    // 会话公告是异步写入的。这段时间可能有玩家撤销准备或离开，旧确认不能放行旅行。
+    auto* GS = GetWorld() ? GetWorld()->GetGameState<ARoomLobbyGameState>() : nullptr;
+    if (!GS || !GS->CanStartRoom(GetGameInstance()->GetFirstLocalPlayerController()) ||
+        StartingRosterRevision != GS->GetReadinessRevision())
     {
-        GS->bStarting = true;
-        GS->ForceNetUpdate();
+        ReopenLobby(LOCTEXT("PartyChanged", "队伍或准备状态已变化，请确认后重新出征。"));
+        return;
     }
-    if (!GetWorld()->ServerTravel(GetDefaultMapPackage(), true))
+    bAcceptingPlayers = false;
+    GS->bStarting = true;
+    GS->ForceNetUpdate();
+    const FString TravelURL = FString(ExpeditionDeparture::MapPackage) + TEXT("?") +
+                              ExpeditionDeparture::MakeOptions(GS->PlayerArray.Num(), PendingChartSeed, PendingExpeditionId,
+                                                               PendingExpeditionFloor, bResumeExpedition, GS->bVeteranBounty);
+    PendingChartSeed.Reset();
+    if (!GetWorld()->ServerTravel(TravelURL, true))
     {
-        bAcceptingPlayers = true;
-        if (auto* GS = GetWorld()->GetGameState<ARoomLobbyGameState>())
-            GS->bStarting = false;
-        Fail(LOCTEXT("StartFailed", "进入地图失败，请退出房间后重试。"), true);
+        GS->bStarting = false;
+        GS->ForceNetUpdate();
+        ReopenLobby(LOCTEXT("StartFailed", "进入远征地图失败，请重试。"));
+    }
+}
+
+void URoomSubsystem::ReopenLobby(const FText& Reason)
+{
+    bAcceptingPlayers = false;
+    const FOnlineSessionSettings* Existing = Sessions->GetSessionSettings(NAME_GameSession);
+    if (!Existing)
+    {
+        Fail(LOCTEXT("ReopenFailed", "无法恢复房间公告，请离开后重新创建房间。"), true);
+        return;
+    }
+    FOnlineSessionSettings Settings = *Existing;
+    Settings.bShouldAdvertise = true;
+    Settings.bAllowJoinInProgress = true;
+    Settings.Set(OpenKey, true, EOnlineDataAdvertisementType::ViaOnlineServiceAndPing);
+    LastError = Reason;
+    SetState(ERoomFlowState::Reopening, 12);
+    UpdateHandle = Sessions->AddOnUpdateSessionCompleteDelegate_Handle(
+        FOnUpdateSessionCompleteDelegate::CreateUObject(this, &ThisClass::Updated));
+    if (!Sessions->UpdateSession(NAME_GameSession, Settings, true))
+    {
+        Updated(NAME_GameSession, false);
     }
 }
 void URoomSubsystem::LeaveRoom()
 {
+    LeaveRoomWithNotice(FText::GetEmpty());
+}
+
+// 通知保存在本机 GameInstance；目的地的营地界面负责显示和关闭它。
+void URoomSubsystem::LeaveRoomWithNotice(const FText& Notice)
+{
     if (State == ERoomFlowState::Leaving)
+    {
         return;
+    }
     bReturnToMode = true;
-    ClearError();
+    bReturnScheduled = false;
+    LastError = Notice;
     DestroyThen(EAfterDestroy::Return);
 }
 void URoomSubsystem::OpenSinglePlayer()
@@ -549,8 +961,14 @@ void URoomSubsystem::OpenSinglePlayer()
 void URoomSubsystem::OpenLoadMenu()
 {
     bHosting = bAcceptingPlayers = false;
-    bReturnToMode = true;
+    bReturnToMode = false;
     SetState(ERoomFlowState::Idle);
+    // 回营保留原选档和断线信息。只有角色失效或未安装营地图时才回到选档页。
+    auto* Game = Cast<UMyGameInstance>(GetGameInstance());
+    if (Game && ACampSanctuary::Travel(*Game))
+    {
+        return;
+    }
     UGameplayStatics::OpenLevel(this, TEXT("/Game/levels/LoadMenu"), true);
 }
 // 全局地图加载委托入口；只处理属于本GameInstance的World，避免多个PIE实例互相更新流程状态。
@@ -563,7 +981,7 @@ void URoomSubsystem::LoadedMap(UWorld* World)
     else if (State == ERoomFlowState::Starting)
         SetState(ERoomFlowState::Idle);
 }
-void URoomSubsystem::NetworkFailure(UWorld* World, UNetDriver* Driver, ENetworkFailure::Type, const FString& Error)
+void URoomSubsystem::NetworkFailure(UWorld* World, UNetDriver* Driver, ENetworkFailure::Type Failure, const FString& Error)
 {
     bool bOurConnection = World && World->GetGameInstance() == GetGameInstance();
     // PreLogin rejection comes from a PendingNetGame with a null World. Match its context,
@@ -575,7 +993,17 @@ void URoomSubsystem::NetworkFailure(UWorld* World, UNetDriver* Driver, ENetworkF
                 bOurConnection = true;
     if (!bOurConnection || State == ERoomFlowState::Leaving || bReturnScheduled)
         return;
+    // UE 对单个 UNetConnection 的超时也会广播。监听服的游戏驱动只接受来客，
+    // 客人离线应走服务端 Logout，房主自己的会话和营地流程继续运行。
+    if (World && Driver && World->GetNetMode() == NM_ListenServer && Driver == World->GetNetDriver() &&
+        (Failure == ENetworkFailure::ConnectionTimeout || Failure == ENetworkFailure::ConnectionLost))
+    {
+        return;
+    }
+    const bool bVersionMismatch = Failure == ENetworkFailure::OutdatedClient || Failure == ENetworkFailure::OutdatedServer ||
+                                  Error.Contains(TEXT("room_version_mismatch"));
     const FText Message =
+        bVersionMismatch ? LOCTEXT("VersionMismatch", "游戏或远征内容版本不同，请与房主使用同一版本后重试。") :
         Error.Contains(TEXT("room_password_invalid"))
             ? LOCTEXT("PasswordChanged", "密码错误或已被房主修改，请重新输入。")
         : Error.Contains(TEXT("room_full")) ? LOCTEXT("Full", "房间已满，请稍后重试。")
@@ -600,9 +1028,14 @@ bool URoomSubsystem::Tick(float)
 #endif
     // PostLoadMapWithWorld is not emitted for every seamless destination.
     if ((State == ERoomFlowState::Starting || State == ERoomFlowState::InLobby) && GetWorld() &&
-        GetWorld()->HasBegunPlay() &&
-        UWorld::RemovePIEPrefix(GetWorld()->GetOutermost()->GetName()) == GetDefaultMapPackage())
-        SetState(ERoomFlowState::Idle);
+        GetWorld()->HasBegunPlay())
+    {
+        const FString Package = UWorld::RemovePIEPrefix(GetWorld()->GetOutermost()->GetName());
+        if (Package == ExpeditionDeparture::MapPackage || Package == GetDefaultMapPackage())
+        {
+            SetState(ERoomFlowState::Idle);
+        }
+    }
     const double Now = FPlatformTime::Seconds();
     if (bReturnScheduled && Now >= ReturnAt)
     {
@@ -612,6 +1045,12 @@ bool URoomSubsystem::Tick(float)
     if (Deadline > 0 && Now >= Deadline)
     {
         const ERoomFlowState Previous = State;
+        if (Previous == ERoomFlowState::Reopening)
+        {
+            // 未收到公告恢复确认，沿用更新失败的处理：拒绝新连接，并提示房主离开后重建。
+            Updated(NAME_GameSession, false);
+            return true;
+        }
         ClearSessionDelegates();
         if (Sessions.IsValid() && Previous == ERoomFlowState::Searching)
             Sessions->CancelFindSessions();

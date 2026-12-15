@@ -138,7 +138,7 @@ bool UEquipmentComponent::PrepareWeaponSet(const TArray<FEquipmentSlot>& Records
     for (const auto& Entry : Set->Abilities)
     {
         FGameplayAbilitySpec Spec(Entry.Ability, Entry.Level, INDEX_NONE, this);
-        Spec.DynamicAbilityTags.AddTag(FMyGameplayTags::Get().Abilities_Status_Unlocked);
+        Spec.GetDynamicSpecSourceTags().AddTag(FMyGameplayTags::Get().Abilities_Status_Unlocked);
         auto H = A->GiveAbility(Spec);
         if (!H.IsValid() || !A->FindAbilitySpecFromHandle(H))
         {
@@ -194,8 +194,8 @@ void UEquipmentComponent::CommitWeaponSet(const TArray<FEquipmentSlot>& Records,
                 S && !Old->AbilityHasAnySlot(*S) && Old->SlotIsEmpty(Pair.Value))
             {
                 Old->AssignSlotToAbility(*S, Pair.Value);
-                S->DynamicAbilityTags.RemoveTag(Tags.Abilities_Status_Unlocked);
-                S->DynamicAbilityTags.AddTag(Tags.Abilities_Status_Equipped);
+                S->GetDynamicSpecSourceTags().RemoveTag(Tags.Abilities_Status_Unlocked);
+                S->GetDynamicSpecSourceTags().AddTag(Tags.Abilities_Status_Equipped);
                 Old->MarkAbilitySpecDirty(*S, true);
                 Old->ClientEquipAbility(Old->GetAbilityTagFromSpec(*S), Tags.Abilities_Status_Equipped, Pair.Value,
                                         FGameplayTag());
@@ -221,8 +221,8 @@ void UEquipmentComponent::CommitWeaponSet(const TArray<FEquipmentSlot>& Records,
                     if (auto* S = A->FindAbilitySpecFromHandle(H))
                     {
                         A->ClearSlot(S);
-                        S->DynamicAbilityTags.RemoveTag(Tags.Abilities_Status_Equipped);
-                        S->DynamicAbilityTags.AddTag(Tags.Abilities_Status_Unlocked);
+                        S->GetDynamicSpecSourceTags().RemoveTag(Tags.Abilities_Status_Equipped);
+                        S->GetDynamicSpecSourceTags().AddTag(Tags.Abilities_Status_Unlocked);
                         A->MarkAbilitySpecDirty(*S, true);
                     }
                     A->ClientEquipAbility(Tag, Tags.Abilities_Status_Unlocked, FGameplayTag(), Slot);
@@ -232,8 +232,8 @@ void UEquipmentComponent::CommitWeaponSet(const TArray<FEquipmentSlot>& Records,
                 if (Slot.IsValid())
                 {
                     A->AssignSlotToAbility(*S, Slot);
-                    S->DynamicAbilityTags.RemoveTag(Tags.Abilities_Status_Unlocked);
-                    S->DynamicAbilityTags.AddTag(Tags.Abilities_Status_Equipped);
+                    S->GetDynamicSpecSourceTags().RemoveTag(Tags.Abilities_Status_Unlocked);
+                    S->GetDynamicSpecSourceTags().AddTag(Tags.Abilities_Status_Equipped);
                 }
                 A->MarkAbilitySpecDirty(*S, true);
                 A->ClientEquipAbility(A->GetAbilityTagFromSpec(*S), A->GetStatusFromSpec(*S), Slot, FGameplayTag());

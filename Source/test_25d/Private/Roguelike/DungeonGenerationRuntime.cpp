@@ -2,13 +2,23 @@
 #include "Roguelike/DungeonGenerationRuntime.h"
 #include "Roguelike/DungeonGenerationProfile.h"
 #include "Roguelike/DungeonGenerationController.h"
+#include "Roguelike/ExpeditionDeparture.h"
+#include "Roguelike/DungeonRunProfile.h"
+#include "Roguelike/ExpeditionGuideSettings.h"
+#include "Roguelike/ExpeditionSession.h"
+#include "Game/ExpeditionCamp.h"
+#include "Game/MyGameInstance.h"
 #include "Roguelike/DungeonLayoutLibrary.h"
 #include "Roguelike/DungeonThemeComponent.h"
+#include "Roguelike/DungeonRoomLightingRig.h"
+#include "Components/TextRenderComponent.h"
 #include "Components/SceneComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Engine/StaticMesh.h"
+#include "Engine/Level.h"
 #include "Engine/LevelStreamingDynamic.h"
+#include "Engine/NetConnection.h"
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
@@ -26,6 +36,29 @@ namespace
 {
     TAutoConsoleVariable<bool> CVarDungeonThemes(
         TEXT("Dungeon.Theme.Enabled"), true, TEXT("Apply dungeon room art themes when the floor becomes ready."));
+
+    // 仅替换流式实例里的原模板地标。主题关闭时也应隐藏 TREASURE，其他楼层和原资产保持不变。
+    void PrepareEventLevel(ULevel& Level)
+    {
+        for (AActor* Actor : Level.Actors)
+        {
+            if (!IsValid(Actor))
+            {
+                continue;
+            }
+            if (auto* Rig = Cast<ADungeonRoomLightingRig>(Actor))
+            {
+                Rig->UseEventLighting();
+            }
+            if (auto* Label = Actor->FindComponentByClass<UTextRenderComponent>())
+            {
+                if (Label->Text.ToString().Equals(TEXT("TREASURE"), ESearchCase::IgnoreCase))
+                {
+                    Label->SetVisibility(false);
+                }
+            }
+        }
+    }
 }
 
 // 建立复制宿主及低频装配检查周期。
@@ -60,13 +93,25 @@ void ADungeonGenerationRuntime::BeginPlay()
         return;
     }
     if (!HasAuthority())
+    {
         return;
+    }
+    if (!ExpeditionDeparture::ReadOptions(GetWorld()->URL, Seed, ExpectedPlayers))
+    {
+        Fail(TEXT("InvalidExpeditionDeparture"));
+        return;
+    }
     if (ExpectedPlayers < 1 || ExpectedPlayers > 2)
     {
         Fail(TEXT("SupportsOneOrTwoPlayers"));
         return;
     }
     FString Error;
+    if (!SelectFloorContent(Error) || !ResolveFloorContent(Error))
+    {
+        Fail(Error);
+        return;
+    }
     const double GenerationStart = FPlatformTime::Seconds();
     const bool Generated = Profile && Profile->bGenerateFullFloor
                                ? UDungeonLayoutLibrary::BuildFloor(Profile, Seed, Manifest.Layout, Error)
@@ -77,16 +122,143 @@ void ADungeonGenerationRuntime::BeginPlay()
         Fail(Error);
         return;
     }
+    // 在已验证的连通布局上挑选事件。旧存档无目录，生成结果和装配摘要仍保持不变。
+    Manifest.FloorEvent = FExpeditionFloorEvent::Build(
+        Manifest.Layout, Manifest.Content.FindBountyRoom(Manifest.Layout), Manifest.Content.EventCatalog);
     Manifest.GenerationId = FGuid::NewGuid();
     Manifest.RoomSpacing = Profile->RoomSpacing;
     Manifest.ExpectedPlayers = ExpectedPlayers;
-    const FString Canonical = UDungeonLayoutLibrary::CanonicalLayout(Manifest.Layout) +
-                              FString::Printf(TEXT("|spacing=%.9g"), Manifest.RoomSpacing);
-    Manifest.Digest = FMD5::HashAnsiString(*Canonical);
+    Manifest.Digest = ComputeLayoutDigest();
     Barrier.Reset(Manifest.GenerationId, Manifest.Digest, Manifest.ExpectedPlayers);
     Phase = EDungeonGenerationPhase::Loading;
     StartLocalAssembly();
     ForceNetUpdate();
+}
+
+bool ADungeonGenerationRuntime::SelectFloorContent(FString& Error)
+{
+    const FGuid Expedition = ExpeditionDeparture::GetExpeditionId(GetWorld());
+    if (!Expedition.IsValid())
+    {
+        return true;
+    }
+    const FString FloorText = GetWorld()->URL.GetOption(TEXT("ExpeditionFloor="), TEXT("1"));
+    const int32 Floor = FCString::Atoi(*FloorText);
+    if (Floor < 1 || LexToString(Floor) != FloorText)
+    {
+        Error = TEXT("InvalidExpeditionFloor");
+        return false;
+    }
+    Manifest.ExpeditionFloor = Floor;
+    if (const auto* Journal = UExpeditionSessionSubsystem::ReadJournal(Expedition))
+    {
+        if (Journal->DestinationFloor == Floor && Journal->DestinationSeed == Seed)
+        {
+            Manifest.Content = Journal->DestinationContent;
+            return true;
+        }
+        if (Journal->DestinationFloor == 0 && Journal->Floor.Number == Floor && Journal->Floor.Seed == Seed)
+        {
+            Manifest.Content = Journal->Floor.Content;
+            return true;
+        }
+        Error = TEXT("ExpeditionFloorJournalMismatch");
+        return false;
+    }
+    const bool bVeteran = GetWorld()->URL.HasOption(TEXT("VeteranBounty"));
+    if (bVeteran)
+    {
+        // 只在新局受理旅行选择。读已有日志时由恢复路径固定难度和奖励。
+        const auto* Game = GetGameInstance<UMyGameInstance>();
+        FText Reason;
+        int32 ChartSeed = 0;
+        const auto* Ticket = Game ? UExpeditionSessionSubsystem::ReadTicket(Game->SelectedCharacterId, Reason) : nullptr;
+        if (Floor != 1 || !Ticket || !Ticket->bClosed || !Ticket->CanLeadBounty() ||
+            !ExpeditionCamp::FindChart(*Game, ChartSeed, Reason) || ChartSeed != Seed)
+        {
+            Error = TEXT("VeteranChartUnavailable");
+            return false;
+        }
+    }
+    if (!GetDefault<UExpeditionGuideSettings>()->CaptureFloorContent(Floor, Manifest.Content, bVeteran))
+    {
+        Error = TEXT("MissingExpeditionFloorContent");
+        return false;
+    }
+    return true;
+}
+
+bool ADungeonGenerationRuntime::ResolveFloorContent(FString& Error)
+{
+    const auto& Content = Manifest.Content;
+    if (!ExpeditionEvents::ValidateCatalog(Content.EventCatalog))
+    {
+        Error = TEXT("InvalidExpeditionEventCatalog");
+        return false;
+    }
+    if (bResolvedContent || Content.Version == 0)
+    {
+        return true;
+    }
+    if ((Content.Version != 1 && Content.Version != 2) || Manifest.ExpeditionFloor < 1)
+    {
+        Error = TEXT("InvalidExpeditionFloorContentVersion");
+        return false;
+    }
+    auto* Source = Content.GenerationProfile.IsNull() ? Profile.Get() : Content.GenerationProfile.LoadSynchronous();
+    if (!Source || !Source->bGenerateFullFloor)
+    {
+        Error = TEXT("ExpeditionGenerationProfileUnavailable");
+        return false;
+    }
+    if (!Content.EncounterProfile.IsNull())
+    {
+        EncounterOverride = Content.EncounterProfile.LoadSynchronous();
+        if (!EncounterOverride)
+        {
+            Error = TEXT("ExpeditionEncounterProfileUnavailable");
+            return false;
+        }
+    }
+    // 使用私有运行时副本。资产和其他 PIE 世界保持自己的原始范围。
+    auto* Local = DuplicateObject(Source, this);
+    Local->ClearFlags(RF_Public | RF_Standalone);
+    Local->SetFlags(RF_Transient);
+    auto& Settings = Local->FloorSettings;
+    if (Content.MainRooms != 0)
+    {
+        Settings.MainRoomsMin = Content.MainRooms;
+        Settings.MainRoomsMax = Content.MainRooms;
+    }
+    if (Content.SideRooms != 0)
+    {
+        Settings.SideRoomsMin = Content.SideRooms;
+        Settings.SideRoomsMax = Content.SideRooms;
+    }
+    if (Content.Branches != 0)
+    {
+        Settings.BranchesMin = Content.Branches;
+        Settings.BranchesMax = Content.Branches;
+    }
+    Profile = Local;
+    bResolvedContent = true;
+    return true;
+}
+
+FString ADungeonGenerationRuntime::ComputeLayoutDigest() const
+{
+    FString Canonical = UDungeonLayoutLibrary::CanonicalLayout(Manifest.Layout) +
+                        FString::Printf(TEXT("|spacing=%.9g"), Manifest.RoomSpacing);
+    const auto& Content = Manifest.Content;
+    if (Content.Version >= 1)
+    {
+        Canonical += FString::Printf(TEXT("|region-v1=%d|gen=%s|enc=%s|main=%d|side=%d|branches=%d"),
+            Manifest.ExpeditionFloor, *Content.GenerationProfile.ToSoftObjectPath().ToString(),
+            *Content.EncounterProfile.ToSoftObjectPath().ToString(), Content.MainRooms, Content.SideRooms, Content.Branches);
+    }
+    Content.AppendEncounterDigest(Canonical);
+    Manifest.FloorEvent.AppendDigest(Canonical);
+    return FMD5::HashAnsiString(*Canonical);
 }
 
 // 清单复制到客户端后尝试启动本地装配。
@@ -106,6 +278,11 @@ void ADungeonGenerationRuntime::StartLocalAssembly()
         return;
     }
     FString Error;
+    if (!ResolveFloorContent(Error))
+    {
+        Fail(Error);
+        return;
+    }
     const bool Valid = Profile && Profile->bGenerateFullFloor
                            ? UDungeonLayoutLibrary::ValidateFloor(Profile, Manifest.Layout, Error)
                            : UDungeonLayoutLibrary::ValidateLayout(Profile, Manifest.Layout, Error);
@@ -119,9 +296,10 @@ void ADungeonGenerationRuntime::StartLocalAssembly()
         Fail(TEXT("ProfileSpacingMismatch"));
         return;
     }
-    const FString Canonical = UDungeonLayoutLibrary::CanonicalLayout(Manifest.Layout) +
-                              FString::Printf(TEXT("|spacing=%.9g"), Manifest.RoomSpacing);
-    if (FMD5::HashAnsiString(*Canonical) != Manifest.Digest)
+    // 各端仅从冻结目录复算一次。客户端本地的新报价不能覆盖房主已保存的旧价格。
+    const auto ExpectedEvent = FExpeditionFloorEvent::Build(
+        Manifest.Layout, Manifest.Content.FindBountyRoom(Manifest.Layout), Manifest.Content.EventCatalog);
+    if (Manifest.FloorEvent != ExpectedEvent || ComputeLayoutDigest() != Manifest.Digest)
     {
         Fail(TEXT("ManifestDigestMismatch"));
         return;
@@ -338,10 +516,27 @@ void ADungeonGenerationRuntime::Tick(float DeltaSeconds)
         PendingReason = TEXT("WaitingForStreaming");
         if (Loaded && CheckNavigation(PendingReason))
         {
+            if (!Manifest.FloorEvent.RoomId.IsNone() && GetNetMode() != NM_DedicatedServer)
+            {
+                const int32 Index = Manifest.Layout.Rooms.IndexOfByPredicate([this](const auto& Room)
+                {
+                    return Room.RoomId == Manifest.FloorEvent.RoomId;
+                });
+                // 入口是唯一常驻房，后续房间按清单顺序装载。
+                if (StreamingRooms.IsValidIndex(Index - 1))
+                {
+                    PrepareEventLevel(*StreamingRooms[Index - 1]->GetLoadedLevel());
+                }
+            }
             bLocalReady = true;
             if (HasAuthority())
                 Phase = EDungeonGenerationPhase::WaitingForPlayers;
         }
+    }
+    if (HasAuthority() && Phase != EDungeonGenerationPhase::Ready && ReadyPlayers > 0)
+    {
+        // 上报、掉线和本地导航完成可能发生在不同帧。开门前按本次连接再次核对。
+        RefreshReadyMembers();
     }
     if (HasAuthority() && bLocalReady && Barrier.IsReady() && Phase != EDungeonGenerationPhase::Ready)
     {
@@ -381,30 +576,62 @@ void ADungeonGenerationRuntime::InitializeThemes()
     Themes = NewObject<UDungeonThemeComponent>(this, ThemeClass ? ThemeClass : UDungeonThemeComponent::StaticClass());
     AddInstanceComponent(Themes);
     Themes->RegisterComponent();
-    Themes->InitializeFloor(Manifest.Layout, Manifest.RoomSpacing, Levels);
+    Themes->InitializeFloor(Manifest.Layout, Manifest.RoomSpacing, Levels, &Manifest.Content);
 }
 
 // 确认上报者仍属于当前服务器世界的玩家列表。
 bool ADungeonGenerationRuntime::IsCurrentController(const ADungeonGenerationController* Controller) const
 {
-    if (!HasAuthority() || !IsValid(Controller) || Controller->GetWorld() != GetWorld() || !Controller->PlayerState)
+    if (!HasAuthority() || !IsValid(Controller) || Controller->IsActorBeingDestroyed() ||
+        Controller->GetWorld() != GetWorld() || !IsValid(Controller->PlayerState) ||
+        Controller->PlayerState->IsInactive() || Controller->PlayerState->GetPlayerId() < 0)
+    {
         return false;
+    }
+    // 正在关闭的远端连接可能尚未从 World 控制器迭代器移除。单机和房主本地无需 NetConnection。
+    if (GetNetMode() != NM_Standalone && !Controller->IsLocalController())
+    {
+        const UNetConnection* Connection = Controller->GetNetConnection();
+        if (!IsValid(Connection) || Connection->IsClosingOrClosed())
+        {
+            return false;
+        }
+    }
     for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
+    {
         if (It->Get() == Controller)
+        {
             return true;
+        }
+    }
     return false;
+}
+
+void ADungeonGenerationRuntime::RefreshReadyMembers()
+{
+    const int32 CurrentCount = Barrier.RetainCurrentMembers([this](FObjectKey Key)
+    {
+        return IsCurrentController(Cast<ADungeonGenerationController>(Key.ResolveObjectPtr()));
+    });
+    if (ReadyPlayers != CurrentCount)
+    {
+        ReadyPlayers = CurrentCount;
+        ForceNetUpdate();
+    }
 }
 
 // 校验当前控制器后提交就绪屏障，成功时同步就绪人数。
 void ADungeonGenerationRuntime::ReportReady(ADungeonGenerationController* Controller, FGuid Generation,
                                             const FString& Digest)
 {
-    if (Phase == EDungeonGenerationPhase::Failed || !IsCurrentController(Controller))
-        return;
-    if (Barrier.Acknowledge(Controller->PlayerState->GetPlayerId(), Generation, Digest))
+    if (Phase == EDungeonGenerationPhase::Ready || Phase == EDungeonGenerationPhase::Failed ||
+        !IsCurrentController(Controller))
     {
-        ReadyPlayers = Barrier.NumReady();
-        ForceNetUpdate();
+        return;
+    }
+    if (Barrier.Acknowledge(FObjectKey(Controller), Generation, Digest))
+    {
+        RefreshReadyMembers();
     }
 }
 
@@ -448,6 +675,9 @@ FString ADungeonGenerationRuntime::GetGenerationReport() const
     Report->SetStringField(TEXT("pending"), PendingReason);
     Report->SetNumberField(TEXT("seed"), Manifest.Layout.Seed);
     Report->SetNumberField(TEXT("layout_version"), Manifest.Layout.Version);
+    Report->SetNumberField(TEXT("expedition_floor"), Manifest.ExpeditionFloor);
+    Report->SetStringField(TEXT("generation_override"), Manifest.Content.GenerationProfile.ToString());
+    Report->SetStringField(TEXT("encounter_override"), Manifest.Content.EncounterProfile.ToString());
     Report->SetNumberField(TEXT("main_path_length"), Manifest.Layout.MainPathLength);
     Report->SetBoolField(TEXT("used_fallback"), Manifest.Layout.bUsedFallback);
     Report->SetBoolField(TEXT("diversity_relaxed"), Manifest.Layout.bDiversityRelaxed);

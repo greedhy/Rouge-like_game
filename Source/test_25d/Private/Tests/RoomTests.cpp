@@ -214,11 +214,25 @@ IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRoomMatchRules, "test_25d.Rooms.MatchFiltersAn
 /** 执行 test_25d.Rooms.MatchFiltersAndAmbiguousPassword 回归，失败信息由下方断言交给自动化框架收集。 */
 bool FRoomMatchRules::RunTest(const FString&)
 {
+    // 客人安全点补送改变了大厅 RPC，旧客户端不能与新版房主互连，内容版本仍沿用现有存档。
+    const FString Previous = FString::Printf(TEXT("?RoomProtocol=test25d-lan-v7?RoomContentVersion=%d"),
+                                            URoomSubsystem::GetContentVersion());
+    TestFalse(TEXT("Reject a peer without guest checkpoint reconciliation"),
+              URoomSubsystem::HasCompatibleJoinVersion(Previous));
+    // 旧大厅缺少可寻址地板。保持磁盘内容版本相同也必须阻止混连。
+    const FString PreviewLobby = FString::Printf(TEXT("?RoomProtocol=test25d-lan-v8?RoomContentVersion=%d"),
+                                                 URoomSubsystem::GetContentVersion());
+    TestFalse(TEXT("Reject a peer using the preview-only lobby"),
+              URoomSubsystem::HasCompatibleJoinVersion(PreviewLobby));
+    TestTrue(TEXT("Accept matching sanctuary peers"),
+             URoomSubsystem::HasCompatibleJoinVersion(URoomSubsystem::GetJoinVersionOptions()));
     auto Make = [](const FString& Password, bool Open = true, int32 Free = 1)
     {
         FOnlineSessionSearchResult R;
         R.Session.NumOpenPublicConnections = Free;
-        R.Session.SessionSettings.Set(URoomSubsystem::ProtocolKey, FString(TEXT("test25d-lan-v1")),
+        R.Session.SessionSettings.Set(URoomSubsystem::ProtocolKey, URoomSubsystem::CurrentProtocol,
+                                      EOnlineDataAdvertisementType::ViaOnlineServiceAndPing);
+        R.Session.SessionSettings.Set(URoomSubsystem::ContentVersionKey, URoomSubsystem::GetContentVersion(),
                                       EOnlineDataAdvertisementType::ViaOnlineServiceAndPing);
         R.Session.SessionSettings.Set(URoomSubsystem::PasswordKey, URoomSubsystem::PasswordFingerprint(Password),
                                       EOnlineDataAdvertisementType::ViaOnlineServiceAndPing);
@@ -227,6 +241,26 @@ bool FRoomMatchRules::RunTest(const FString&)
         return R;
     };
     const auto Good = Make(TEXT("123456"));
+    auto Old = Good;
+    Old.Session.SessionSettings.Set(URoomSubsystem::ProtocolKey, FString(TEXT("test25d-lan-v1")),
+                                   EOnlineDataAdvertisementType::ViaOnlineServiceAndPing);
+    auto DifferentContent = Good;
+    DifferentContent.Session.SessionSettings.Set(URoomSubsystem::ContentVersionKey, URoomSubsystem::GetContentVersion() + 1,
+                                                 EOnlineDataAdvertisementType::ViaOnlineServiceAndPing);
+    bool bVersionMismatch = false;
+    TestTrue(TEXT("Old gameplay protocol and mismatched content cannot join"),
+             URoomSubsystem::MatchingRoomIndices({Old, DifferentContent}, TEXT("123456"), &bVersionMismatch).IsEmpty());
+    TestTrue(TEXT("Matching password reports incompatible versions"), bVersionMismatch);
+    TestEqual(TEXT("Correct version wins when incompatible rooms have the same password"),
+              URoomSubsystem::MatchingRoomIndices({Old, Good}, TEXT("123456")).Num(), 1);
+    URoomSubsystem::MatchingRoomIndices({Old}, TEXT("Wrong999"), &bVersionMismatch);
+    TestFalse(TEXT("Different password does not report an unrelated version"), bVersionMismatch);
+    TestTrue(TEXT("The URI used for joining passes admission validation"),
+             URoomSubsystem::HasCompatibleJoinVersion(URoomSubsystem::GetJoinVersionOptions()));
+    TestFalse(TEXT("Direct connections without version information cannot enter"),
+              URoomSubsystem::HasCompatibleJoinVersion(TEXT("?RoomPassword=123456")));
+    TestFalse(TEXT("Direct connections with trailing content version data cannot enter"),
+              URoomSubsystem::HasCompatibleJoinVersion(URoomSubsystem::GetJoinVersionOptions() + TEXT("x")));
     TestEqual(TEXT("Correct password selects one room"),
               URoomSubsystem::MatchingRoomIndices({Make(TEXT("654321")), Good}, TEXT("123456")).Num(), 1);
     TestEqual(TEXT("Full and started rooms are excluded"),

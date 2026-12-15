@@ -71,7 +71,7 @@ void UAbilityRuntimeRecipePanel::RefreshCardPage(const FAbilityRuntimeDeveloperS
     const auto BodyFont = FCoreStyle::GetDefaultFontStyle("Regular", 18);
     const auto HeadingFont = FCoreStyle::GetDefaultFontStyle("Bold", 19);
     // 布局在 Slate 排版时读取实际分配宽度，窗口改变尺寸后无需重建会话或等待服务器刷新。
-    const auto CardWidth = TAttribute<FOptionalSize>::CreateWeakLambda(
+    const auto RecipeCardWidth = TAttribute<FOptionalSize>::CreateWeakLambda(
         this,
         [this]
         {
@@ -180,7 +180,7 @@ void UAbilityRuntimeRecipePanel::RefreshCardPage(const FAbilityRuntimeDeveloperS
             Body->AddSlot()
                 .AutoHeight()[SAssignNew(Row, SWrapBox).UseAllottedSize(true).InnerSlotPadding(FVector2D(12.f, 10.f))];
         }
-        Row->AddSlot()[SNew(SBox).WidthOverride(CardWidth).MinDesiredHeight(
+        Row->AddSlot()[SNew(SBox).WidthOverride(RecipeCardWidth).MinDesiredHeight(
             58.f)[SNew(SButton)
                       .ContentPadding(FMargin(18.f, 12.f))
                       .HAlign(HAlign_Fill)

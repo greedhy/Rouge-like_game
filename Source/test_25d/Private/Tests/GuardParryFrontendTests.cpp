@@ -102,7 +102,7 @@ bool FGuardParryFallbackFrontendTest::RunTest(const FString&)
     Clock->SampleClockForTesting(10., false);
     FGameplayAbilitySpec Spec(GuardClass, 1);
     const auto RMB = FGameplayTag::RequestGameplayTag(TEXT("InputTag.RMB"));
-    Spec.DynamicAbilityTags.AddTag(RMB);
+    Spec.GetDynamicSpecSourceTags().AddTag(RMB);
     const auto Handle = ASC->GiveAbility(Spec);
     ASC->AbilityInputTagHeld(RMB);
     TestTrue(TEXT("Actual fallback input activates"), ASC->FindAbilitySpecFromHandle(Handle)->IsActive());

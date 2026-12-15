@@ -3,6 +3,7 @@
 #if WITH_DEV_AUTOMATION_TESTS
 #include "AbilityGraphTestFixture.h"
 #include "AbilityGraphTestAbility.h"
+#include "AbilityServerTransportTestPlayerState.h"
 #include "DungeonPlayerRunTestTypes.h"
 #include "AbilitySystem/Batch6/Batch6ChainAbility.h"
 #include "AbilitySystem/Prototypes/AbilityPrototype.h"
@@ -28,7 +29,7 @@ namespace AbilityLightningFrontendTests
         {
             Source->Destroy();
             Target->Destroy();
-            State = World->SpawnActor<AMyPlayerState>();
+            State = World->SpawnActor<AAbilityServerTransportTestPlayerState>();
             State->Profession = EPlayerProfession::Mage;
             Pawn = World->SpawnActor<ADungeonPlayerRunTestPawn>();
             Pawn->Tags = {TEXT("Player")};
@@ -150,8 +151,8 @@ bool FLightningFrontendSnapshot::RunTest(const FString&)
             else
             {
                 FGameplayAbilitySpec Spec(Row->Base.AbilityClass, 1, INDEX_NONE, F.State);
-                Spec.DynamicAbilityTags.AddTag(InputTag);
-                Spec.DynamicAbilityTags.AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
+                Spec.GetDynamicSpecSourceTags().AddTag(InputTag);
+                Spec.GetDynamicSpecSourceTags().AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
                 Handle = F.PlayerASC->GiveAbility(Spec);
             }
             auto* Spec = F.PlayerASC->FindAbilitySpecFromHandle(Handle);

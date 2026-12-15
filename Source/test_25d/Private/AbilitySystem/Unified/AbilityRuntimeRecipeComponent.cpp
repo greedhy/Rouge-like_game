@@ -108,6 +108,13 @@ bool UAbilityRuntimeRecipeComponent::SetContribution(FGameplayTag AbilityTag,
                                                      const FAbilityRuntimeRecipeContribution& Contribution,
                                                      FString& Error)
 {
+    return SetContributionAndCommit(AbilityTag, Contribution, nullptr, [] {}, Error);
+}
+
+bool UAbilityRuntimeRecipeComponent::SetContributionAndCommit(
+    FGameplayTag AbilityTag, const FAbilityRuntimeRecipeContribution& Contribution,
+    const UAbilityGraphDefinition* BaseIfMissing, TFunctionRef<void()> CommitOwnerState, FString& Error)
+{
     Error.Reset();
     if (!CanEdit(*this, Error))
     {
@@ -115,7 +122,7 @@ bool UAbilityRuntimeRecipeComponent::SetContribution(FGameplayTag AbilityTag,
         return false;
     }
     const auto* Existing = Entries.Find(AbilityTag);
-    if (!Existing || Contribution.SourceId.IsNone())
+    if ((!Existing && (!AbilityTag.IsValid() || !IsValid(BaseIfMissing))) || Contribution.SourceId.IsNone())
     {
         Error = TEXT("A registered base and nonempty contribution SourceId are required.");
         LastError = Error;
@@ -126,7 +133,15 @@ bool UAbilityRuntimeRecipeComponent::SetContribution(FGameplayTag AbilityTag,
         LastError = Error;
         return false;
     }
-    FAbilityRuntimeRecipeEntry Candidate = *Existing;
+    FAbilityRuntimeRecipeEntry Candidate;
+    if (Existing)
+    {
+        Candidate = *Existing;
+    }
+    else
+    {
+        Candidate.Base = DuplicateObject<UAbilityGraphDefinition>(BaseIfMissing, this);
+    }
     Candidate.Contributions.RemoveAll(
         [&Contribution](const FAbilityRuntimeRecipeContribution& Value)
         {
@@ -144,11 +159,19 @@ bool UAbilityRuntimeRecipeComponent::SetContribution(FGameplayTag AbilityTag,
     ++Candidate.Revision;
     Entries.Add(AbilityTag, MoveTemp(Candidate));
     LastError.Reset();
+    // 提交函数只同步写所属业务值。编译失败时，既不写这些值，也不暴露中间配方。
+    CommitOwnerState();
     OnRecipeChanged.Broadcast(AbilityTag, GetRevision(AbilityTag));
     return true;
 }
 
 bool UAbilityRuntimeRecipeComponent::RemoveContribution(FGameplayTag AbilityTag, FName SourceId, FString& Error)
+{
+    return RemoveContributionAndCommit(AbilityTag, SourceId, [] {}, Error);
+}
+
+bool UAbilityRuntimeRecipeComponent::RemoveContributionAndCommit(
+    FGameplayTag AbilityTag, FName SourceId, TFunctionRef<void()> CommitOwnerState, FString& Error)
 {
     Error.Reset();
     if (!CanEdit(*this, Error))
@@ -172,6 +195,7 @@ bool UAbilityRuntimeRecipeComponent::RemoveContribution(FGameplayTag AbilityTag,
     if (Removed == 0)
     {
         LastError.Reset();
+        CommitOwnerState();
         return true;
     }
     UAbilityGraphDefinition* Compiled = nullptr;
@@ -184,6 +208,7 @@ bool UAbilityRuntimeRecipeComponent::RemoveContribution(FGameplayTag AbilityTag,
     ++Candidate.Revision;
     Entries.Add(AbilityTag, MoveTemp(Candidate));
     LastError.Reset();
+    CommitOwnerState();
     OnRecipeChanged.Broadcast(AbilityTag, GetRevision(AbilityTag));
     return true;
 }

@@ -59,6 +59,15 @@ protected:
                                                      FString& Error) const;
 
 private:
+    friend class ADungeonRunController;
+    friend struct FExpeditionCheckpointAdapter;
+    /** 编译首次基础图和来源为一个版本。同步提交所属状态后才广播；失败不执行提交函数。 */
+    bool SetContributionAndCommit(FGameplayTag AbilityTag, const FAbilityRuntimeRecipeContribution& Contribution,
+                                  const UAbilityGraphDefinition* BaseIfMissing, TFunctionRef<void()> CommitOwnerState,
+                                  FString& Error);
+    /** 编译删除结果后同步提交所属状态。没有该来源时只提交所属状态，不发布配方版本。 */
+    bool RemoveContributionAndCommit(FGameplayTag AbilityTag, FName SourceId, TFunctionRef<void()> CommitOwnerState,
+                                     FString& Error);
     // 开发预览仅保存/恢复自己暂改的基础定义；合并外部来源，不允许整表回滚覆盖合法修改。
     friend class UAbilityRuntimeRecipeDeveloperComponent;
     UPROPERTY(Transient)

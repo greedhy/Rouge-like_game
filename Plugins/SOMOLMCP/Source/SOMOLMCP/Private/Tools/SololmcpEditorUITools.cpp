@@ -2443,7 +2443,16 @@ void RegisterEditorUITools(FSololmcpToolRegistry& Registry)
 					VC->SetViewRotation(NewCamRot);
 					if (bHasCameraSpeed)
 					{
-						VC->SetCameraSpeedSetting(FMath::Clamp(FMath::RoundToInt(CameraSpeed), 1, 8));
+						const int32 SpeedSetting = FMath::Clamp(FMath::RoundToInt(CameraSpeed), 1, 8);
+#if ENGINE_MAJOR_VERSION > 5 || (ENGINE_MAJOR_VERSION == 5 && ENGINE_MINOR_VERSION >= 7)
+						// Keep the public 1–8 input scale while updating the viewport's actual speed.
+						constexpr float SpeedValues[] = {0.033f, 0.1f, 0.33f, 1.f, 3.f, 8.f, 16.f, 32.f};
+						auto SpeedSettings = VC->GetCameraSpeedSettings();
+						SpeedSettings.SetCurrentSpeed(SpeedValues[SpeedSetting - 1]);
+						VC->SetCameraSpeedSettings(SpeedSettings);
+#else
+						VC->SetCameraSpeedSetting(SpeedSetting);
+#endif
 					}
 					if (bHasFixedEV100)
 					{

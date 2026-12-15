@@ -498,8 +498,8 @@ bool FOrbitToggleMana::RunTest(const FString&)
     FWorld F;
     const auto& Tags = FMyGameplayTags::Get();
     FGameplayAbilitySpec Grant(F.AbilityClass(), 1);
-    Grant.DynamicAbilityTags.AddTag(Tags.InputTag_1);
-    Grant.DynamicAbilityTags.AddTag(Tags.Abilities_Status_Equipped);
+    Grant.GetDynamicSpecSourceTags().AddTag(Tags.InputTag_1);
+    Grant.GetDynamicSpecSourceTags().AddTag(Tags.Abilities_Status_Equipped);
     const auto Handle = F.ASC->GiveAbility(Grant);
     auto* Spec = F.ASC->FindAbilitySpecFromHandle(Handle);
     auto Mana = [&]()

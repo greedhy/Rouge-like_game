@@ -164,7 +164,7 @@ bool ADungeonRunDirector::ExportPerformanceReport() const
     Result->SetStringField(TEXT("world"), GetWorld()->GetName());
     Result->SetBoolField(TEXT("authority"), HasAuthority());
     Result->SetStringField(TEXT("phase"), StaticEnum<EDungeonRunPhase>()->GetNameStringByValue(int64(Phase)));
-    Result->SetNumberField(TEXT("seed"), Generation ? Generation->Seed : 0);
+    Result->SetNumberField(TEXT("seed"), Generation ? Generation->Manifest.Layout.Seed : 0);
     FString Json;
     FJsonSerializer::Serialize(Result.ToSharedRef(), TJsonWriterFactory<>::Create(&Json));
     const FString Directory = FPaths::ProjectSavedDir() / TEXT("RoguelikeGeneration/Performance");

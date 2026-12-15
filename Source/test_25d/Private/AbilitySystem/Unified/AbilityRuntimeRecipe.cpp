@@ -184,6 +184,12 @@ namespace
         /** 集合/映射按值排序，避免哈希容器遍历顺序让同一配方产生不同摘要。 */
         FString Value(const FProperty* Property, const void* Data)
         {
+            if (const auto* SoftProperty = CastField<FSoftObjectProperty>(Property))
+            {
+                // 施放可能首次加载表现或 GE。配方身份取编辑器保存的软路径，与资源装载状态无关。
+                const FSoftObjectPath Path = SoftProperty->GetPropertyValue(Data).ToSoftObjectPath();
+                return TEXT("soft;") + Framed(Path.ToString());
+            }
             if (const auto* ObjectProperty = CastField<FObjectPropertyBase>(Property))
             {
                 return Object(ObjectProperty->GetObjectPropertyValue(Data));
@@ -761,6 +767,10 @@ bool AbilityRuntimeRecipes::Compile(UObject* Outer, const UAbilityGraphDefinitio
     Ordered.Sort(
         [](const FAbilityRuntimeRecipeContribution& A, const FAbilityRuntimeRecipeContribution& B)
         {
+            if (A.bTerminalOverlay != B.bTerminalOverlay)
+            {
+                return !A.bTerminalOverlay;
+            }
             return A.Priority != B.Priority ? A.Priority < B.Priority : A.SourceId.LexicalLess(B.SourceId);
         });
     auto* Working = DuplicateObject<UAbilityGraphDefinition>(Base, Outer ? Outer : GetTransientPackage());
@@ -776,11 +786,27 @@ bool AbilityRuntimeRecipes::Compile(UObject* Outer, const UAbilityGraphDefinitio
     TSet<FGuid> NodesWithStrictWriters;
     TMap<FGuid, TSet<FName>> ReplacedPorts;
     TMap<FGuid, TSet<FName>> AppendedPorts;
+    TOptional<TSet<FGuid>> OverlayAnchors;
     for (const auto* Contribution : Ordered)
     {
+        if (Contribution->bTerminalOverlay && !OverlayAnchors.IsSet())
+        {
+            // 只允许临时来源附着在普通配方已存在的节点，彼此也不能依赖。
+            auto& Anchors = OverlayAnchors.Emplace();
+            for (const auto& Node : Working->Nodes)
+            {
+                Anchors.Add(Node.NodeId);
+            }
+        }
         for (int32 PatchIndex = 0; PatchIndex < Contribution->Patches.Num(); ++PatchIndex)
         {
             const auto& Patch = Contribution->Patches[PatchIndex];
+            if (Contribution->bTerminalOverlay && (Patch.Operation != EAbilityRecipePatchOperation::AppendBranch ||
+                                                   !OverlayAnchors->Contains(Patch.TargetNodeId)))
+            {
+                Error = TEXT("A terminal overlay can only append to a specific node in the ordinary recipe.");
+                return false;
+            }
             const TArray<FGuid> Targets = SelectNodes(*Working, Patch);
             if (Targets.IsEmpty())
             {

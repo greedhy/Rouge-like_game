@@ -103,7 +103,7 @@ bool FStanderWeaponEquipmentTest::RunTest(const FString&)
     B->SetCapacity(2);
     E->ReconcileEffects();
     FGameplayAbilitySpec Existing(UStanderComboAbility::StaticClass(), 1);
-    Existing.DynamicAbilityTags.AddTag(Input);
+    Existing.GetDynamicSpecSourceTags().AddTag(Input);
     const auto Original = A->GiveAbility(Existing);
     auto Cooldown = A->MakeOutgoingSpec(USwordTimedEffect::StaticClass(), 1, A->MakeEffectContext());
     Cooldown.Data->SetDuration(15.f, true);

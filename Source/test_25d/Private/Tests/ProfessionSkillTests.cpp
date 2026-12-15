@@ -9,6 +9,7 @@
 #include "Engine/GameInstance.h"
 #include "Engine/World.h"
 #include "Game/MyGameModeBase.h"
+#include "Misc/ScopeExit.h"
 #include "Player/MyPlayerState.h"
 #include "MyGameplayTags.h"
 #include "UObject/Script.h"
@@ -57,15 +58,15 @@ bool FProfessionSkillTest::RunTest(const FString&)
         const auto* Shared = Mode->AbilityInfo.Get();
         const auto WrongClass = Shared->FindAbilityInfoForTag(WrongTag).Ability;
         FGameplayAbilitySpec WrongSpec(WrongClass, 1);
-        WrongSpec.DynamicAbilityTags.AddTag(Tags.Abilities_Status_Eligible);
+        WrongSpec.GetDynamicSpecSourceTags().AddTag(Tags.Abilities_Status_Eligible);
         const auto WrongHandle = ASC->GiveAbility(WrongSpec);
         ASC->ServerSpendSpellPoint(WrongTag);
         TestEqual(TEXT("Rejected learning does not spend points"), State->GetSpellPoints(), 1);
         TestEqual(TEXT("Rejected skill remains eligible"), ASC->GetStatusFromAbilityTag(WrongTag),
                   Tags.Abilities_Status_Eligible);
         auto* Granted = ASC->FindAbilitySpecFromHandle(WrongHandle);
-        Granted->DynamicAbilityTags.RemoveTag(Tags.Abilities_Status_Eligible);
-        Granted->DynamicAbilityTags.AddTag(Tags.Abilities_Status_Unlocked);
+        Granted->GetDynamicSpecSourceTags().RemoveTag(Tags.Abilities_Status_Eligible);
+        Granted->GetDynamicSpecSourceTags().AddTag(Tags.Abilities_Status_Unlocked);
         ASC->ServerEquipAbility(WrongTag, Tags.InputTag_4);
         TestFalse(TEXT("Other profession cannot occupy a slot"), ASC->GetSlotFromAbilityTag(WrongTag).IsValid());
 
@@ -82,6 +83,51 @@ bool FProfessionSkillTest::RunTest(const FString&)
     }
     GEngine->DestroyWorldContext(World);
     World->DestroyWorld(false);
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FExpeditionStartupGrantTest, "test_25d.Expedition.Entry.StartupGrantIsIdempotent",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+// 用正式火球验证同一 PlayerState 重做启动授予时，安全点看到单一技能且保留已经应用的等级和输入。
+bool FExpeditionStartupGrantTest::RunTest(const FString&)
+{
+    auto* FireBoltClass = LoadClass<UGameplayAbility>(nullptr,
+        TEXT("/Game/BluePrints/AbilitySystem/Player/Ability/Fire/FireBolt/GA_FireBolt.GA_FireBolt_C"));
+    if (!TestNotNull(TEXT("Formal FireBolt class"), FireBoltClass))
+    {
+        return false;
+    }
+
+    auto* World = UWorld::CreateWorld(EWorldType::Game, false);
+    ON_SCOPE_EXIT
+    {
+        World->DestroyWorld(false);
+    };
+    auto* State = World->SpawnActor<AMyPlayerState>();
+    auto* Pawn = World->SpawnActor<APlayerCharacter>();
+    auto* ASC = CastChecked<UMyAbilitySystemComponent>(State->GetAbilitySystemComponent());
+    ASC->InitAbilityActorInfo(State, Pawn);
+    const auto& Tags = FMyGameplayTags::Get();
+    const TArray<TSubclassOf<UGameplayAbility>> Startup{FireBoltClass};
+    ASC->AddCharacterAbilities(Startup);
+    auto* Original = ASC->GetSpecFromAbilityTag(Tags.Abilities_Fire_FireBolt);
+    if (!TestNotNull(TEXT("The startup grant uses the canonical tag"), Original))
+    {
+        return false;
+    }
+    const auto Handle = Original->Handle;
+    Original->Level = 3;
+    Original->GetDynamicSpecSourceTags().RemoveTag(ASC->GetInputTagFromSpec(*Original));
+    Original->GetDynamicSpecSourceTags().AddTag(Tags.InputTag_3);
+    ASC->AddCharacterAbilities(Startup);
+    TestEqual(TEXT("Repeating startup creates no duplicate FireBolt for the checkpoint"), ASC->GetActivatableAbilities().Num(), 1);
+    const auto* Granted = ASC->FindAbilitySpecFromHandle(Handle);
+    if (TestNotNull(TEXT("The original spec remains active in the list"), Granted))
+    {
+        TestEqual(TEXT("Learned rank survives"), Granted->Level, 3);
+        TestEqual(TEXT("Player binding survives"), ASC->GetInputTagFromSpec(*Granted), Tags.InputTag_3);
+    }
     return true;
 }
 #endif

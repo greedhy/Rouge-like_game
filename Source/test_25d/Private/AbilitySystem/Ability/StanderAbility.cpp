@@ -1,5 +1,6 @@
 // 主要调用链：GAS 激活检查 -> ActivateAbility -> StartStrike -> 定时 Advance -> MoveDash / Hit；GuardHit 延迟触发反击，EndAbility 统一清理。
 #include "AbilitySystem/Ability/StanderAbility.h"
+#include "AbilitySystem/MyAbilitySystemComponent.h"
 #include "AbilitySystem/Defense/GuardParryComponent.h"
 #include "AbilitySystem/Combo/StanderComboComponent.h"
 #include "AbilitySystem/Timeline/AbilityTask_RunTimeline.h"
@@ -94,6 +95,52 @@ const UStanderCombatConfig* UStanderAbility::Config(const FGameplayAbilityActorI
     auto* P = I ? Cast<AStanderPlayer>(I->AvatarActor.Get()) : nullptr;
     return P ? Cast<UStanderCombatConfig>(P->SwordConfig) : nullptr;
 }
+
+FSwordStrike UStanderAbility::OpeningStrike(const UStanderCombatConfig& Settings, int32 ComboIndex) const
+{
+    switch (Mode)
+    {
+    case EMode::Guard:
+    {
+        // 格挡先播放举盾，成功挡住伤害后再切换到独立的 Counter。
+        FSwordStrike Guard = Settings.Combo[0];
+        Guard.Montage = Settings.GuardMontage;
+        Guard.PlayRate = Guard.Montage->GetPlayLength() / Settings.GuardDuration;
+        return Guard;
+    }
+    case EMode::Lift:
+        return Settings.Lift;
+    case EMode::ShieldBash:
+        return Settings.ShieldBash;
+    case EMode::Spin:
+        return Settings.Spin;
+    case EMode::Dash:
+        return Settings.Dash;
+    default:
+        return Settings.Combo[ComboIndex];
+    }
+}
+
+#if WITH_EDITOR
+void UStanderAbility::GetAuthoringMontages(const UStanderCombatConfig& Settings, TArray<UAnimMontage*>& Out) const
+{
+    // 目录可以读到尚未完成制作的资产，先执行与运行时相同的前置校验。
+    Out.Reset();
+    if (!Settings.ValidateStander())
+    {
+        return;
+    }
+    const int32 Steps = Mode == EMode::Combo ? Settings.Combo.Num() : 1;
+    for (int32 Step = 0; Step < Steps; ++Step)
+    {
+        Out.AddUnique(OpeningStrike(Settings, Step).Montage.Get());
+    }
+    if (Mode == EMode::Guard)
+    {
+        Out.AddUnique(Settings.Counter.Montage.Get());
+    }
+}
+#endif
 // 根据当前攻击模式读取法力消耗。
 float UStanderAbility::Cost(const UStanderCombatConfig* C) const
 {
@@ -211,17 +258,7 @@ void UStanderAbility::ActivateAbility(FGameplayAbilitySpecHandle H, const FGamep
         return;
     }
     CurrentCombo = Mode == EMode::Combo ? Player->ComboComponent->DefaultStrikeIndex(H) : 0;
-    FSwordStrike Selected = Mode == EMode::Lift         ? C->Lift
-                            : Mode == EMode::ShieldBash ? C->ShieldBash
-                            : Mode == EMode::Spin       ? C->Spin
-                            : Mode == EMode::Dash       ? C->Dash
-                                                        : C->Combo[CurrentCombo];
-    // 格挡窗口独立持有 GE；结束或进入反击时必须移除，避免状态残留。
-    if (Mode == EMode::Guard)
-    {
-        Selected.Montage = C->GuardMontage;
-        Selected.PlayRate = Selected.Montage->GetPlayLength() / C->GuardDuration;
-    }
+    const FSwordStrike Selected = OpeningStrike(*C, CurrentCombo);
     if (Timeline)
     {
         FAbilityTimelineSnapshot Preview;
@@ -238,17 +275,8 @@ void UStanderAbility::ActivateAbility(FGameplayAbilitySpecHandle H, const FGamep
         EndAbility(H, I, A, true, true);
         return;
     }
-    LockedForward = Player->GetActorForwardVector().GetSafeNormal2D();
-    if (auto* PC = I->PlayerController.Get(); PC && PC->IsLocalController())
-    {
-        FHitResult HitResult;
-        if (PC->GetHitResultUnderCursor(ECC_Visibility, false, HitResult) && !HitResult.ImpactPoint.ContainsNaN())
-        {
-            FVector Aim = (HitResult.ImpactPoint - Player->GetActorLocation()).GetSafeNormal2D();
-            if (!Aim.IsNearlyZero())
-                LockedForward = Aim;
-        }
-    }
+    const auto* MyASC = Cast<UMyAbilitySystemComponent>(I->AbilitySystemComponent.Get());
+    LockedForward = MyASC ? MyASC->ResolveStanderActionForward(H) : Player->GetActorForwardVector().GetSafeNormal2D();
     Player->SetActorRotation(LockedForward.Rotation());
     auto* Movement = Player->GetCharacterMovement();
     PreviousMovement = Movement->MovementMode;

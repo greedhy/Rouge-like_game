@@ -1,6 +1,6 @@
 #pragma once
-
 #include "CoreMinimal.h"
+#include "UObject/ObjectKey.h"
 #include "DungeonGenerationTypes.generated.h"
 
 UENUM(BlueprintType)
@@ -12,7 +12,9 @@ enum class EDungeonRoomRole : uint8
     Elite,
     Merchant,
     Rest,
-    Boss
+    Boss,
+    // 用已有的支路末端几何承载独立事件，只在运行时房间模型中替换服务种类。
+    Event
 };
 
 USTRUCT(BlueprintType)
@@ -116,11 +118,16 @@ struct TEST_25D_API FDungeonFloorSettings
     bool bAllowFallback = true;
 };
 
-/** Server-side readiness ledger. Connection identity is supplied by the owning controller. */
+/** 权威端的装配确认账本。本次上报由具体控制器实例持有，数字 PlayerId 可在离场后复用。 */
 struct TEST_25D_API FDungeonReadyBarrier
 {
+    /** 每次装配使用自己的身份与摘要，旧控制器的上报不会跨代保留。 */
     void Reset(FGuid InGeneration, const FString& InDigest, int32 InExpected);
-    bool Acknowledge(int32 PlayerId, FGuid InGeneration, const FString& InDigest);
+    /** 同一实例对相同清单的有效上报只计一次。对象键不延长控制器生命周期。 */
+    bool Acknowledge(FObjectKey Member, FGuid InGeneration, const FString& InDigest);
+    /** 移除已离场或连接失效的上报，返回仍有效的确认数量。 */
+    int32 RetainCurrentMembers(TFunctionRef<bool(FObjectKey)> IsCurrent);
+    /** 仅在权威端核对当前成员之后用来决定是否开门。 */
     bool IsReady() const;
     int32 NumReady() const
     {
@@ -131,5 +138,5 @@ private:
     FGuid Generation;
     FString Digest;
     int32 Expected = 0;
-    TSet<int32> ReadyPlayers;
+    TSet<FObjectKey> ReadyPlayers;
 };

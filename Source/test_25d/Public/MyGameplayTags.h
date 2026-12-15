@@ -1,13 +1,10 @@
-// 调用链：资产管理器注册标签 -> 模块提供只读快照；编辑器重载后可从引擎标签树重建快照。
-// Fill out your copyright notice in the Description page of Project Settings.
+// 调用链：模块加载注册原生标签 → Get 提供只读快照 → GAS 查找属性、伤害和输入。
 
 #pragma once
 
 #include "CoreMinimal.h"
 #include "GameplayTagContainer.h"
-/**
- * 
- */
+/** 标签与映射仅保存值。每个进程在首次使用时从原生定义构建自己的快照。 */
 struct FMyGameplayTags
 {
 #if WITH_EDITOR && WITH_DEV_AUTOMATION_TESTS
@@ -16,7 +13,6 @@ struct FMyGameplayTags
 
 public:
     static const FMyGameplayTags& Get();
-    static void InitializeNativeGameplayTags();
     FGameplayTag Attributes_Primary_Strength;
 
     FGameplayTag Attributes_Primary_Intelligence;
@@ -156,6 +152,5 @@ public:
     FGameplayTag GameplayCue_ArcaneNova;
 
 private:
-    static FMyGameplayTags BuildTagSnapshot(bool bRegisterNativeTags);
-    static FMyGameplayTags GameplayTags;
+    static FMyGameplayTags BuildTagSnapshot();
 };

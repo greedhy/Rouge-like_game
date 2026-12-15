@@ -3,6 +3,7 @@
 #pragma once
 #include "AbilityGraphTestFixture.h"
 #include "AbilityNativePhaseScalarTestTypes.h"
+#include "AbilityServerTransportTestPlayerState.h"
 #include "DungeonPlayerRunTestTypes.h"
 #include "AbilitySystem/MyAbilitySystemComponent.h"
 #include "AbilitySystem/Data/CharacterClassInfo.h"
@@ -42,7 +43,7 @@ struct FAbilityActualMageFrontendFixture : FAbilityGraphTestFixture
         {
             Mode->CharacterClassInfo = DamageDefaults;
         }
-        State = World->SpawnActor<AMyPlayerState>();
+        State = World->SpawnActor<AAbilityServerTransportTestPlayerState>();
         State->Profession = EPlayerProfession::Mage;
         Pawn = World->SpawnActor<ADungeonPlayerRunTestPawn>();
         Pawn->Tags = {TEXT("Player")};

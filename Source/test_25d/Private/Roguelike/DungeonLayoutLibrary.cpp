@@ -242,14 +242,29 @@ void FDungeonReadyBarrier::Reset(FGuid InGeneration, const FString& InDigest, in
     Expected = InExpected;
     ReadyPlayers.Reset();
 }
-bool FDungeonReadyBarrier::Acknowledge(int32 PlayerId, FGuid InGeneration, const FString& InDigest)
+bool FDungeonReadyBarrier::Acknowledge(FObjectKey Member, FGuid InGeneration, const FString& InDigest)
 {
-    if (PlayerId < 0 || !Generation.IsValid() || InGeneration != Generation || Digest.IsEmpty() || InDigest != Digest ||
+    if (Member == FObjectKey() || !Generation.IsValid() || InGeneration != Generation || Digest.IsEmpty() || InDigest != Digest ||
         Expected < 1 || Expected > 8)
+    {
         return false;
-    ReadyPlayers.Add(PlayerId);
+    }
+    ReadyPlayers.Add(Member);
     return true;
 }
+
+int32 FDungeonReadyBarrier::RetainCurrentMembers(TFunctionRef<bool(FObjectKey)> IsCurrent)
+{
+    for (auto It = ReadyPlayers.CreateIterator(); It; ++It)
+    {
+        if (!IsCurrent(*It))
+        {
+            It.RemoveCurrent();
+        }
+    }
+    return ReadyPlayers.Num();
+}
+
 bool FDungeonReadyBarrier::IsReady() const
 {
     return Generation.IsValid() && !Digest.IsEmpty() && Expected > 0 && Expected <= 8 && ReadyPlayers.Num() >= Expected;

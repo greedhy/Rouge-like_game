@@ -36,7 +36,7 @@ void UMyPassiveAbility::ActivateAbility(const FGameplayAbilitySpecHandle Handle,
 
 void UMyPassiveAbility::ReceiveDeactivate(const FGameplayTag& AbilityTag)
 {
-    if (IsActive() && AbilityTags.HasTagExact(AbilityTag))
+    if (IsActive() && GetAssetTags().HasTagExact(AbilityTag))
     {
         EndAbility(CurrentSpecHandle, CurrentActorInfo, CurrentActivationInfo, true, true);
     }

@@ -12,7 +12,7 @@
 namespace
 {
     const FName BoltSlot(TEXT("NativeOrbitBolt"));
-    const FName HostSlot(TEXT("NativeOrbitHost"));
+    const FName OrbitHostSlot(TEXT("NativeOrbitHost"));
 } // namespace
 
 bool UAbilityNativeOrbitConfig::Validate(FString& Error) const
@@ -86,7 +86,7 @@ bool UAbilityNativeOrbitHostExecution::PrepareDelivery(AMyOrbitingFireBolt* Bolt
     auto* Frame =
         UAbilityNativeOrbitFrame::Create(this, Owner->GetExecutionId(), Input.SourceToken, *GetOrbitSettings());
     if (!Frame || !Owner->RegisterRuntimeResource(*Frame, BoltSlot, Bolt) ||
-        !Owner->RegisterRuntimeResource(*Frame, HostSlot, this))
+        !Owner->RegisterRuntimeResource(*Frame, OrbitHostSlot, this))
     {
         Owner->ReleasePhysicalSpawnLease(Lease);
         if (Frame)
@@ -202,7 +202,7 @@ void UAbilityNativeOrbitHostExecution::InventoryDestroyed(AActor* Actor)
         if (Frame)
         {
             Owner->UnregisterRuntimeResource(*Frame, BoltSlot, Bolt);
-            Owner->UnregisterRuntimeResource(*Frame, HostSlot, this);
+            Owner->UnregisterRuntimeResource(*Frame, OrbitHostSlot, this);
         }
         if (const auto* Lease = PhysicalLeases.Find(Actor))
         {
@@ -242,7 +242,8 @@ bool UAbilityNativeOrbitDeliveryExecution::Start(UAbilityGraphInstance& Owner, c
         return false;
     }
     const auto* Frame = Cast<UAbilityNativeOrbitFrame>(Input.ParameterFrame.Get());
-    auto* Host = Frame ? Cast<UAbilityNativeOrbitHostExecution>(Owner.FindRuntimeResource(*Frame, HostSlot)) : nullptr;
+    auto* Host = Frame ? Cast<UAbilityNativeOrbitHostExecution>(Owner.FindRuntimeResource(*Frame, OrbitHostSlot))
+                       : nullptr;
     if (!Frame || !Host || !Input.LiveTargetToken.IsSet())
     {
         Error = TEXT("Native Orbit delivery requires this root's prepared inventory and original target.");

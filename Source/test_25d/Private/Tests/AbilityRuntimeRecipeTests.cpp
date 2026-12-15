@@ -8,6 +8,8 @@
 #include "AbilitySystem/Unified/AbilityGraphInstance.h"
 #include "AbilitySystem/Unified/UnifiedGraphAbility.h"
 #include "AbilitySystem/Unified/Nodes/AbilityCombatNodeExecutions.h"
+#include "AbilitySystem/Unified/Nodes/AbilityElementalNodes.h"
+#include "NiagaraSystem.h"
 #include "PureMass/PureMassSubsystem.h"
 #include "MyGameplayTags.h"
 
@@ -92,6 +94,34 @@ namespace AbilityRuntimeRecipeTests
         return -1.f;
     }
 } // namespace AbilityRuntimeRecipeTests
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRuntimeRecipeSoftAssetFingerprint,
+                                 "test_25d.UnifiedGA.DynamicRecipe.SoftAssetFingerprint",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+// 加载时机不能影响配方身份，替换为另一条尚未加载的资源路径仍属于配置变更。
+bool FRuntimeRecipeSoftAssetFingerprint::RunTest(const FString&)
+{
+    auto* Graph = AbilityRuntimeRecipeTests::DamageGraph(GetTransientPackage(), 25.f);
+    auto* Visual = NewObject<UAbilityElementPulseVisualConfig>(Graph);
+    Graph->Nodes[0].Config = Visual;
+    const FString PackageName = TEXT("/Temp/RecipeFingerprint_") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+    const FString AssetPath = PackageName + TEXT(".Pulse");
+    Visual->System = TSoftObjectPtr<UNiagaraSystem>(FSoftObjectPath(AssetPath));
+    TestTrue(TEXT("The first soft reference begins unresolved"), Visual->System.IsPending());
+    const FString Before = AbilityRuntimeRecipes::Fingerprint(*Graph);
+    Visual->System = TSoftObjectPtr<UNiagaraSystem>(FSoftObjectPath(PackageName + TEXT(".OtherPulse")));
+    TestTrue(TEXT("The second soft reference begins unresolved"), Visual->System.IsPending());
+    TestNotEqual(TEXT("Distinct unloaded resources have distinct hashes"), AbilityRuntimeRecipes::Fingerprint(*Graph), Before);
+    Visual->System = TSoftObjectPtr<UNiagaraSystem>(FSoftObjectPath(AssetPath));
+    auto* Pulse = NewObject<UNiagaraSystem>(CreatePackage(*PackageName), TEXT("Pulse"), RF_Public | RF_Standalone);
+    if (TestTrue(TEXT("The same path now resolves to its object"), Visual->System.Get() == Pulse))
+    {
+        TestEqual(TEXT("Resolving the same path keeps the original hash"), AbilityRuntimeRecipes::Fingerprint(*Graph), Before);
+    }
+    Pulse->ClearFlags(RF_Standalone);
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FRuntimeRecipeCompilesDamage,
                                  "test_25d.UnifiedGA.DynamicRecipe.TypedCompilationChangesRealDamage",

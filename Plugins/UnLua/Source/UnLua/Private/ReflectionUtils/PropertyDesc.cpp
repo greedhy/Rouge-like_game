@@ -20,6 +20,7 @@
 #include "Containers/LuaSet.h"
 #include "Containers/LuaMap.h"
 #include "ObjectReferencer.h"
+#include "Misc/EngineVersionComparison.h"
 
 FPropertyDesc::FPropertyDesc(FProperty *InProperty) : Property(InProperty) 
 {
@@ -795,7 +796,11 @@ public:
             {
                 if (!bCopyValue && Property->HasAnyPropertyFlags(CPF_OutParm))
                 {
+#if UE_VERSION_OLDER_THAN(5, 8, 0)
                     if (Src->ElementSize < ArrayProperty->Inner->ElementSize)
+#else
+                    if (Src->ElementSize < ArrayProperty->Inner->GetElementSize())
+#endif
                     {
                         FScriptArrayHelper Helper(ArrayProperty, ValuePtr);
                         if (Src->Num() > 0)

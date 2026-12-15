@@ -74,7 +74,7 @@ bool FReplicatedSkillsNotifyUI::RunTest(const FString&)
     ASC->ProcessEvent(OnRep, nullptr);
     TestTrue(TEXT("GAS retry makes resolved abilities ready"), ASC->bStartupAbilityGiven);
     TestEqual(TEXT("Resolved retry reaches UI"), Notifications, 1);
-    ASC->GetActivatableAbilities()[0].DynamicAbilityTags.AddTag(FMyGameplayTags::Get().InputTag_1);
+    ASC->GetActivatableAbilities()[0].GetDynamicSpecSourceTags().AddTag(FMyGameplayTags::Get().InputTag_1);
     ASC->ProcessEvent(OnRep, nullptr);
     TestEqual(TEXT("Later replicated slots also refresh UI"), Notifications, 2);
     World->DestroyWorld(false);

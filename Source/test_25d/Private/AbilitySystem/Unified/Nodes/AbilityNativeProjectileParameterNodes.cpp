@@ -9,7 +9,7 @@
 
 UAbilityNativeProjectileParameterFrame* UAbilityNativeProjectileParameterFrame::Create(
     UObject* Outer, FGuid Root, const FAbilitySourceToken& Source, const FAbilityActorProjectileSettings& Launch,
-    int32 ActualCount, FString& Error)
+    int32 ActualCount, FString& Error, EAbilityElement BoltVisual)
 {
     if (!Launch.Validate(Error) || ActualCount < 0 || ActualCount > 64 || !FMath::IsFinite(Launch.Spread))
     {
@@ -26,6 +26,7 @@ UAbilityNativeProjectileParameterFrame* UAbilityNativeProjectileParameterFrame::
     Frame->Spread = Launch.Spread;
     auto& Flight = Frame->Delivery;
     Flight.ProjectileClass = Launch.ProjectileClass;
+    Flight.BoltVisual = BoltVisual;
     Flight.FlightProfile = EAbilityDeliveryFlightProfile::NativeFireBoltClassDefaults;
     Flight.ContactProfile = EAbilityDeliveryContactProfile::NativeFireBoltActorAndMass;
     Flight.TargetLossPolicy = EAbilityDeliveryTargetLossPolicy::KeepLastAimPoint;
@@ -99,8 +100,9 @@ bool UAbilityNativeProjectilePrepareExecution::Start(UAbilityGraphInstance& Owne
         }
         return false;
     }
+    const auto* CastContext = Cast<UAbilityActorProjectileContext>(Input.Context.Get());
     auto* Frame = UAbilityNativeProjectileParameterFrame::Create(this, Owner.GetExecutionId(), Input.SourceToken,
-                                                                 Launch, Count, Error);
+        Launch, Count, Error, CastContext ? CastContext->BoltVisual : EAbilityElement::Original);
     if (!Frame)
     {
         return false;
@@ -124,10 +126,10 @@ UAbilityGraphDefinition* AbilityNativeProjectileParameters::Build(UObject* Outer
     auto* Graph = NewObject<UAbilityGraphDefinition>(Outer ? Outer : GetTransientPackage());
     Graph->SchemaVersion = 2;
     Graph->CompatibilityProfile = TEXT("UnifiedV2");
-    auto Add = [Graph](FName Type, UAbilityNodeConfig* Config)
+    auto Add = [Graph](FName Type, UAbilityNodeConfig* Config, FGuid NodeId)
     {
         FAbilityGraphNode Node;
-        Node.NodeId = FGuid::NewGuid();
+        Node.NodeId = NodeId;
         Node.TypeId = Type;
         Node.Config = Config;
         Graph->Nodes.Add(Node);
@@ -135,15 +137,17 @@ UAbilityGraphDefinition* AbilityNativeProjectileParameters::Build(UObject* Outer
     };
     auto* Prepare = NewObject<UAbilityNativeProjectilePrepareConfig>(Graph);
     Prepare->Settings = Settings;
-    const auto Entry = Add(TEXT("Prepare.NativeFireBolt"), Prepare);
+    const auto Entry = Add(TEXT("Prepare.NativeFireBolt"), Prepare, FGuid::NewGuid());
     auto* Scatter = NewObject<UAbilityScatterNodeConfig>(Graph);
     Scatter->bUseNativeLaunchParameters = true;
-    const auto Directions = Add(TEXT("Distribution.Scatter"), Scatter);
+    const auto Directions = Add(TEXT("Distribution.Scatter"), Scatter, FGuid::NewGuid());
     auto* Delivery = NewObject<UAbilityDeliveryNodeConfig>(Graph);
     Delivery->bUseNativeLaunchParameters = true;
-    const auto Flight = Add(TEXT("Delivery.ProjectileAwait"), Delivery);
-    const auto Resolve = Add(TEXT("Target.ResolveImpact"), NewObject<UAbilityResolveImpactNodeConfig>(Graph));
-    const auto Damage = Add(TEXT("Effect.InputDamage"), NewObject<UAbilityInputDamageNodeConfig>(Graph));
+    const auto Flight = Add(TEXT("Delivery.ProjectileAwait"), Delivery, PrimaryDeliveryNodeId);
+    const auto Resolve =
+        Add(TEXT("Target.ResolveImpact"), NewObject<UAbilityResolveImpactNodeConfig>(Graph), FGuid::NewGuid());
+    const auto Damage =
+        Add(TEXT("Effect.InputDamage"), NewObject<UAbilityInputDamageNodeConfig>(Graph), PrimaryDamageNodeId);
     Graph->EntryNodeId = Entry;
     Graph->Edges = {{Entry, Directions, TEXT("Completed")},
                     {Directions, Flight, TEXT("Launch")},

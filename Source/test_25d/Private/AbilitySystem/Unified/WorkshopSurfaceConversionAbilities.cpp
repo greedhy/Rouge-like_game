@@ -108,6 +108,8 @@ UWorkshopLavaFreeze::UWorkshopLavaFreeze()
     ManaCost = 14.f;
     Cooldown = 6.f;
     SpellName = NSLOCTEXT("SkillCards", "LavaFreeze", "寒封熔地");
+    SpellUsage = NSLOCTEXT("SkillCards", "LavaFreezeUsage",
+                           "先用熔沼引燃或焰落突进制造熔岩，再指向附近按技能键转成霜地；只影响自有地块。");
     SpellSummary = NSLOCTEXT("SkillCards", "LavaFreezeSummary",
                              "将落点 3.6 米内最近的己方火地表转换为霜地，继承原范围与剩余寿命。");
     ConfigureConversionRecipe(Graph.Get(), ETerrainSurfaceType::Lava, ETerrainSurfaceType::Frost);
@@ -121,6 +123,8 @@ UWorkshopFrostCorrode::UWorkshopFrostCorrode()
     ManaCost = 14.f;
     Cooldown = 6.f;
     SpellName = NSLOCTEXT("SkillCards", "FrostCorrode", "腐化霜地");
+    SpellUsage = NSLOCTEXT("SkillCards", "FrostCorrodeUsage",
+                           "先用凝潮冻土或寒封熔地制造霜地，再指向附近按技能键转成毒地；只影响自有地块。");
     SpellSummary = NSLOCTEXT("SkillCards", "FrostCorrodeSummary",
                              "将落点 3.6 米内最近的己方霜地转换为毒床，继承原范围与剩余寿命。");
     ConfigureConversionRecipe(Graph.Get(), ETerrainSurfaceType::Frost, ETerrainSurfaceType::Toxic);
@@ -134,6 +138,8 @@ UWorkshopWaterFreeze::UWorkshopWaterFreeze()
     ManaCost = 12.f;
     Cooldown = 6.f;
     SpellName = NSLOCTEXT("SkillCards", "WaterFreeze", "凝潮冻土");
+    SpellUsage = NSLOCTEXT("SkillCards", "WaterFreezeUsage",
+                           "先用水纹浅滩铺水地，再指向附近按技能键转成霜地；没有自有水地时空放。");
     SpellSummary = NSLOCTEXT("SkillCards", "WaterFreezeSummary",
                              "将落点 3.6 米内最近的自有潮地转换为霜地，保留原尺寸与剩余寿命。");
     ConfigureConversionRecipe(Graph.Get(), ETerrainSurfaceType::Water, ETerrainSurfaceType::Frost);
@@ -147,6 +153,8 @@ UWorkshopWaterElectrify::UWorkshopWaterElectrify()
     ManaCost = 13.f;
     Cooldown = 6.f;
     SpellName = NSLOCTEXT("SkillCards", "WaterElectrify", "雷沼通电");
+    SpellUsage = NSLOCTEXT("SkillCards", "WaterElectrifyUsage",
+                           "先用水纹浅滩铺水地，再指向附近按技能键通电；可接雷地借势，从该地块释放雷击。");
     SpellSummary = NSLOCTEXT("SkillCards", "WaterElectrifySummary",
                              "将落点 3.6 米内最近的自有潮地转换为通电地块，对接触的敌人施加雷状态。");
     ConfigureConversionRecipe(Graph.Get(), ETerrainSurfaceType::Water, ETerrainSurfaceType::Conductive);

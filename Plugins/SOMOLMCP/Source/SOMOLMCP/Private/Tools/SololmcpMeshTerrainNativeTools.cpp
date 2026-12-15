@@ -1338,7 +1338,7 @@ static bool ExecuteChannelUvLayoutSet(FSololmcpEditorServices& Services, const T
 	int32 TotalSharedEdges = 0;
 	for (const FEdgeID& EdgeId : MD->Edges().GetElementIDs())
 	{
-		TArray<FTriangleID> ConnectedTriangles = MD->GetEdgeConnectedTriangles(EdgeId);
+		const TArrayView<const FTriangleID> ConnectedTriangles = MD->GetEdgeConnectedTriangleIDs(EdgeId);
 		if (ConnectedTriangles.Num() < 2)
 		{
 			continue;
@@ -1346,14 +1346,14 @@ static bool ExecuteChannelUvLayoutSet(FSololmcpEditorServices& Services, const T
 		++TotalSharedEdges;
 		const FVertexID Vx = MD->GetEdgeVertex(EdgeId, 0);
 		const FVertexID Vy = MD->GetEdgeVertex(EdgeId, 1);
-		FVector2f RefU0;
-		FVector2f RefU1;
+		FVector2f RefU0 = FVector2f::ZeroVector;
+		FVector2f RefU1 = FVector2f::ZeroVector;
 		bool bHaveReference = false;
 		bool bSeam = false;
 		for (const FTriangleID& Tri : ConnectedTriangles)
 		{
-			FVector2f U0;
-			FVector2f U1;
+			FVector2f U0 = FVector2f::ZeroVector;
+			FVector2f U1 = FVector2f::ZeroVector;
 			bool b0 = false;
 			bool b1 = false;
 			for (int32 I = 0; I < 3; ++I)

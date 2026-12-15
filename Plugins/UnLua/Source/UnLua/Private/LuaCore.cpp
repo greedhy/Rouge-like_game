@@ -22,6 +22,7 @@
 #include "Containers/LuaMap.h"
 #include "ReflectionUtils/FieldDesc.h"
 #include "ReflectionUtils/PropertyDesc.h"
+#include "Misc/EngineVersionComparison.h"
 
 #ifdef __cplusplus
 #if !LUA_COMPILE_AS_CPP
@@ -713,8 +714,13 @@ public:
 template <typename T, bool WithMetaTableName>
 static void PushPropertyArray(lua_State *L, T *Property, void *Value, void(*PushFunc)(lua_State*, T*, void*), const char *MetatableName = nullptr)
 {
+#if UE_VERSION_OLDER_THAN(5, 8, 0)
+    const int32 ElementSize = Property ? Property->ElementSize : 0;
+#else
+    const int32 ElementSize = Property ? Property->GetElementSize() : 0;
+#endif
 #if !UE_BUILD_SHIPPING
-    if (!Property || !Value || Property->ArrayDim < 2 || Property->ElementSize < 1)
+    if (!Property || !Value || Property->ArrayDim < 2 || ElementSize < 1)
     {
         UNLUA_LOGERROR(L, LogUnLua, Warning, TEXT("%s, Invalid parameters!"), ANSI_TO_TCHAR(__FUNCTION__));
         return;
@@ -742,7 +748,7 @@ static void PushPropertyArray(lua_State *L, T *Property, void *Value, void(*Push
         {
             lua_pushinteger(L, i + 1);
             PushFunc(L, Property, ElementPtr);
-            ElementPtr += Property->ElementSize;
+            ElementPtr += ElementSize;
             TPropertyArrayPushPolicy<T, WithMetaTableName>::PostPushSingleElement(L);
         }
         TPropertyArrayPushPolicy<T, WithMetaTableName>::PostPushArray(L);

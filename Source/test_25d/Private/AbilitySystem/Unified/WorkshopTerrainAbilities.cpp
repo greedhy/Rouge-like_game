@@ -18,6 +18,8 @@ UWorkshopVenomMire::UWorkshopVenomMire()
     ManaCost = 18.f;
     Cooldown = 6.f;
     SpellName = NSLOCTEXT("SkillCards", "VenomMire", "沼蚀毒床");
+    SpellUsage = NSLOCTEXT("SkillCards", "VenomMireUsage",
+                           "鼠标指向地面按技能键铺设毒床，引诱敌人进入；可接熔沼引燃转换自己铺设的毒地。");
     SpellSummary = NSLOCTEXT("SkillCards", "VenomMireSummary", "在落点生成持续 8 秒的毒床，可由施法者引燃。");
 
     auto* Surface =
@@ -34,6 +36,8 @@ UWorkshopMireIgnition::UWorkshopMireIgnition()
     ManaCost = 12.f;
     Cooldown = 5.f;
     SpellName = NSLOCTEXT("SkillCards", "MireIgnition", "熔沼引燃");
+    SpellUsage = NSLOCTEXT("SkillCards", "MireIgnitionUsage",
+                           "先用沼蚀毒床铺地，再指向毒床附近按技能键引燃；附近没有自有毒地时不会生成熔岩。");
     SpellSummary =
         NSLOCTEXT("SkillCards", "MireIgnitionSummary", "引燃落点 3.6 米内最近的己方毒床，沿用原范围与剩余寿命。");
 

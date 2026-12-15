@@ -1,6 +1,10 @@
 // 测试链：真实敌人预警宿主/地面/ASC -> 独立图节点 -> 孢子脉冲、冲锋实际扫掠、护甲GE及生命清理。
 #if WITH_DEV_AUTOMATION_TESTS
 #include "AbilitySystem/Unified/Nodes/AbilityEnemySpecialNodeExecutions.h"
+#include "Boss/BossPatternAbility.h"
+#include "Boss/BossPatternField.h"
+#include "Boss/BossPatternNode.h"
+#include "EngineUtils.h"
 #include "AbilitySystem/Unified/AbilityGraphInstance.h"
 #include "AbilitySystem/MyAttributeSet.h"
 #include "Character/GruxEnemyCharacter.h"
@@ -241,6 +245,124 @@ bool FEnemySpecialWarningSurface::RunTest(const FString&)
     F.Run->Advance(.1f);
     TestEqual(TEXT("Target inside the rendered circle is hit despite unrelated supplied triangles"), F.Effects, 1);
     TestTrue(TEXT("Caller configuration remains unchanged"), F.Config->LockedSurface[0].Equals(FVector(1000, 1000, 0)));
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBossGraphContactTest, "test_25d.BossPatterns.Graph.WarningAndRelease",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+/** 通过正式 Schema 2 节点而不是直接调用伤害函数。先验证取消，再验证出手后的状态和移动归还。 */
+bool FBossGraphContactTest::RunTest(const FString&)
+{
+    for (bool bCancel : {true, false})
+    {
+        FEnemySpecialFixture F(EAbilityEnemySpecialKind::Spore);
+        F.Source->CombatConfig = LoadObject<UMonsterCombatConfig>(
+            nullptr, TEXT("/Game/BluePrints/Characters/Grux/Expansion/DA_GruxBoss.DA_GruxBoss"));
+        auto* Pattern = NewObject<UBossPatternNodeConfig>(F.Graph);
+        Pattern->Pattern = UBossPatternAbility::GetTuning(EBossPattern::PhaseRoar);
+        F.Graph->Nodes[0].TypeId = TEXT("Field.BossPattern");
+        F.Graph->Nodes[0].Config = Pattern;
+        FString Error;
+        auto Broken = Pattern->Pattern;
+        Broken.Count = 200;
+        TestFalse(TEXT("Reject unbounded lanes"), Broken.Validate(Error));
+        Error.Reset();
+        if (!F.Start(Error))
+        {
+            AddError(Error);
+            return false;
+        }
+        F.Run->Advance(.4f);
+        TestEqual(TEXT("No damage before release"), F.Effects, 0);
+        if (bCancel)
+        {
+            F.Run->Cancel();
+        }
+        else
+        {
+            F.Run->Advance(.65f);
+        }
+        TestTrue(TEXT("Graph terminates"), F.Run->IsFinished());
+        TestEqual(TEXT("Movement restored"), F.Source->GetCharacterMovement()->MovementMode.GetValue(), MOVE_Walking);
+        TestEqual(TEXT("Contact GE plus stun GE only when released"), F.Effects, bCancel ? 0 : 2);
+        TestEqual(TEXT("Stun applied to same living target"),
+                  F.Target->GetAbilitySystemComponent()->HasMatchingGameplayTag(
+                      FGameplayTag::RequestGameplayTag(TEXT("Debuff.Stun"))),
+                  !bCancel);
+        TestFalse(TEXT("No residual warning"), TActorIterator<ABossPatternField>(F.World) ? true : false);
+    }
+    return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FBossWorldPatternTest, "test_25d.BossPatterns.Field.WorldOwnership",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+/** 真实世界地面验证多落点、阻挡、移动扫掠、同批去重和来源失效。不依赖游戏主存档。 */
+bool FBossWorldPatternTest::RunTest(const FString&)
+{
+    for (EBossPattern Kind :
+         {EBossPattern::DelayedCircles, EBossPattern::Pillars, EBossPattern::Barrage, EBossPattern::SpinningAxe})
+    {
+        FEnemySpecialFixture F(EAbilityEnemySpecialKind::Spore);
+        F.Source->CombatConfig = LoadObject<UMonsterCombatConfig>(
+            nullptr, TEXT("/Game/BluePrints/Characters/Grux/Expansion/DA_GruxBoss.DA_GruxBoss"));
+        const auto& Row = UBossPatternAbility::GetTuning(Kind);
+        FStoneGolemAttackTuning Animation;
+        if (!TestTrue(TEXT("Read authored presentation"), UBossPatternAbility::AnimationFor(*F.Source, Row, Animation)))
+        {
+            return false;
+        }
+        FString Error;
+        const FVector Aim = Kind == EBossPattern::Pillars ? FVector(600, 0, 0) : FVector(150, 0, 0);
+        auto* Field = ABossPatternField::Warn(F.Input, Row, Animation, Aim, FGuid(1, 2, 3, 4), Error);
+        if (!Field)
+        {
+            AddError(FString::Printf(TEXT("Pattern %d: %s"), int32(Kind), *Error));
+            return false;
+        }
+        const auto& State = Field->GetPatternState();
+        TestEqual(TEXT("Complete plan on open floor"), State.Lanes.Num(), Row.Count);
+        TestEqual(TEXT("Never hit during warning"), F.Effects, 0);
+        if (Kind == EBossPattern::Pillars)
+        {
+            F.Target->SetActorLocation(FVector(600, 0, F.Target->GetActorLocation().Z));
+        }
+        TestTrue(TEXT("Releases once"), Field->Release());
+        if (Kind == EBossPattern::DelayedCircles)
+        {
+            TestEqual(TEXT("Overlapping warning only resolves once"), F.Effects, 1);
+            continue;
+        }
+        TestFalse(TEXT("Reject double release"), Field->Release());
+        TestTrue(TEXT("World owns the released action"), Field->IsDetached());
+        if (Kind == EBossPattern::Pillars)
+        {
+            TestEqual(TEXT("Occupied pillar cancelled without retarget"), State.Lanes.Num(), 2);
+            TInlineComponentArray<UCapsuleComponent*> Bodies(Field);
+            TestEqual(TEXT("Remaining pillars have physical blockers"), Bodies.Num(), 2);
+            TestEqual(TEXT("Terrain has no damage"), F.Effects, 0);
+        }
+        else
+        {
+            // 跨过目标一次。飞斧回程应另算一次，直线弹幕不能在下一帧重复命中。
+            const auto& Lane = State.Lanes[0];
+            F.World->TimeSeconds += Row.Duration * .45f;
+            Field->Tick(Row.Duration * .45f);
+            TestEqual(TEXT("First pass exactly once"), F.Effects, 1);
+            if (Kind == EBossPattern::SpinningAxe)
+            {
+                TestTrue(TEXT("Axe returns to start"),
+                         Lane.Position(State, 0).Equals(Lane.Position(State, Row.Duration)));
+                F.World->TimeSeconds += Row.Duration * .54f;
+                Field->Tick(Row.Duration * .54f);
+                TestEqual(TEXT("Separate return sweep"), F.Effects, 2);
+            }
+        }
+        const int32 Before = F.Effects;
+        F.Source->Destroy();
+        Field->Tick(.1f);
+        TestTrue(TEXT("Invalid source removes persistent actor"), !IsValid(Field) || Field->IsActorBeingDestroyed());
+        TestEqual(TEXT("No stale damage"), F.Effects, Before);
+    }
     return true;
 }
 #endif

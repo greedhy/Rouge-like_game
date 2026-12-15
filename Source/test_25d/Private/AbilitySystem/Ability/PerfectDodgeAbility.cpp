@@ -1,6 +1,7 @@
 // 调用链：固定按下 -> CanActivate -> Reserve -> Commit -> Begin；组件动作秒结束通知GA归还输入占用。
 #include "AbilitySystem/Ability/PerfectDodgeAbility.h"
 #include "AbilitySystemComponent.h"
+#include "AbilitySystem/MyAbilitySystemComponent.h"
 #include "AbilitySystem/Combo/StanderComboComponent.h"
 #include "Character/StanderPlayer.h"
 #include "GameFramework/Character.h"
@@ -44,22 +45,22 @@ bool UPerfectDodgeAbility::CanActivateAbility(FGameplayAbilitySpecHandle Handle,
     const auto HandoffSource = Stander ? Stander->ComboComponent->GetPreflightSource(Handle)
                                       : FGameplayAbilitySpecHandle();
     if (!Super::CanActivateAbility(Handle, Info, SourceTags, TargetTags, OptionalRelevantTags) ||
-        !DodgeSettings.Validate(Error) || !FMath::IsFinite(CooldownSeconds) || CooldownSeconds < 0.f ||
-        CooldownSeconds > 60.f || !UPerfectDodgeComponent::CanStart(Character, HandoffSource.IsValid()))
+        !Character || !DodgeSettings.Validate(Error) || !FMath::IsFinite(CooldownSeconds) ||
+        CooldownSeconds < 0.f || CooldownSeconds > 60.f)
     {
         return false;
     }
-    // 不授予取消既有攻击的特权；主动输入技能结束后才能进入翻滚，常驻无输入监听器不受影响。
-    const auto InputRoot = FGameplayTag::RequestGameplayTag(TEXT("InputTag"));
-    for (const auto& Spec : Info->AbilitySystemComponent->GetActivatableAbilities())
+    // ServerOnly GA 的远端持有者也会先过一次 CanActivate，再由 GAS 发起 RPC。
+    // 本地只检查可见标签和持有权；移动租约、真实技能冲突及免伤窗口由随后服务端的检查决定。
+    if (!Info->IsNetAuthority())
     {
-        if (Spec.Handle != Handle && Spec.Handle != HandoffSource && Spec.IsActive() &&
-            Spec.GetDynamicSpecSourceTags().HasTag(InputRoot))
-        {
-            return false;
-        }
+        return Info->IsLocallyControlled();
     }
-    return true;
+    // 只允许关系明确可打断且负责恢复行走的动作暂时占用 MOVE_None。Reserve 在取消后再次严格检查。
+    const auto* ASC = Cast<UMyAbilitySystemComponent>(Info->AbilitySystemComponent.Get());
+    const bool bWillRestore = Character->GetCharacterMovement()->MovementMode == MOVE_None && ASC &&
+                              ASC->CanRecoverMovementFromCancel(GetAssetTags());
+    return UPerfectDodgeComponent::CanStart(Character, HandoffSource.IsValid() || bWillRestore);
 }
 
 bool UPerfectDodgeAbility::CheckCooldown(FGameplayAbilitySpecHandle, const FGameplayAbilityActorInfo* Info,

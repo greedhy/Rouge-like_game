@@ -49,10 +49,6 @@
 			"Enabled": true
 		},
 		{
-			"Name": "StructUtils",
-			"Enabled": true
-		},
-		{
 			"Name": "SOMOLMCP",
 			"Enabled": true,
 			"TargetAllowList": [

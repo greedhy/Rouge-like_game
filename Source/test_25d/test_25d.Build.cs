@@ -17,9 +17,12 @@ public class test_25d : ModuleRules
         PrivateDependencyModuleNames.Add("Json");
         PrivateDependencyModuleNames.Add("ProceduralMeshComponent");
         PrivateDependencyModuleNames.Add("ApplicationCore");
+        if (Target.Platform == UnrealTargetPlatform.Win64)
+            PublicSystemLibraries.Add("bcrypt.lib");
         PrivateDependencyModuleNames.AddRange(new string[] { "UnLua", "Lua" });
         PublicDependencyModuleNames.Add("MassEntity");
         PublicDependencyModuleNames.Add("MassCore");
+        PublicDependencyModuleNames.Add("DeveloperSettings");
         PrivateDependencyModuleNames.Add("MassSimulation");
         if (Target.bBuildEditor)
             PrivateDependencyModuleNames.AddRange(new string[] { "MeshDescription", "StaticMeshDescription", "SkeletalMeshDescription", "AnimationCore" });

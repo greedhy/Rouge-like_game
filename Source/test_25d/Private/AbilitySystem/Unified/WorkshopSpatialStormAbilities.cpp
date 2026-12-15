@@ -159,6 +159,8 @@ UWorkshopThunderMarkBurst::UWorkshopThunderMarkBurst()
     ManaCost = 21.f;
     Cooldown = 8.f;
     SpellName = NSLOCTEXT("SkillCards", "ThunderMarkBurst", "雷印迟爆");
+    SpellUsage = NSLOCTEXT("SkillCards", "ThunderMarkBurstUsage",
+                           "先用雷系施加雷击状态，再指向附近地面按技能键；锁定位置后延迟爆炸，可攻击其周围敌人。");
     SpellSummary =
         NSLOCTEXT("SkillCards", "ThunderMarkBurstSummary", "锁定附近最多两名带电敌人的位置，延迟后爆发雷击。");
     ConfigureArea(200.f, 24.f, EAbilityElement::Thunder,
@@ -196,6 +198,8 @@ UWorkshopFrostShower::UWorkshopFrostShower()
     ManaCost = 22.f;
     Cooldown = 8.f;
     SpellName = NSLOCTEXT("SkillCards", "FrostShower", "霜晶阵雨");
+    SpellUsage = NSLOCTEXT("SkillCards", "FrostShowerUsage",
+                           "指向地面按技能键，在落点附近连续降下小范围霜晶；可配合潮湿累积冻结。");
     SpellSummary = NSLOCTEXT("SkillCards", "FrostShowerSummary", "在落点附近依次释放数枚霜晶，各自造成小范围冰伤害。");
     ConfigureArea(140.f, 17.f, EAbilityElement::Ice,
                   TEXT("/Game/Art/CompositionEffects/NS_Frost_Impact.NS_Frost_Impact"));

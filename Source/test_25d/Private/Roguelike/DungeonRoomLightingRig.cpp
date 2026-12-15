@@ -8,6 +8,7 @@
 #include "Engine/World.h"
 #include "EngineUtils.h"
 #include "GameFramework/Pawn.h"
+#include "Game/ExpeditionLocalSettings.h"
 #include "GameFramework/PlayerController.h"
 #include "NiagaraComponent.h"
 #include "NiagaraSystem.h"
@@ -126,6 +127,13 @@ void ADungeonRoomLightingRig::Configure()
             PointBase[4] = PointBase[5] = 0.f;
         }
     }
+    else if (RoomRole == EDungeonRoomRole::Event)
+    {
+        // 青绿色标示可选服务。沿用原本的中心聚光灯及远房裁剪，避免额外动态光源。
+        SpotBase[0] = 1900.f;
+        Spots[0]->SetLightColor(FLinearColor(.12f, 1.f, .77f));
+        PointBase[4] = PointBase[5] = 0.f;
+    }
     else if (RoomRole == EDungeonRoomRole::Treasure)
     {
         SpotBase[0] = 1400.f;
@@ -198,6 +206,7 @@ void ADungeonRoomLightingRig::SetViewState(bool bNearby, bool bCurrent)
     for (int32 Index = 0; Index < Flames.Num(); ++Index)
     {
         const bool bVisible = bCurrentRoom && (RoomRole != EDungeonRoomRole::Merchant || Index < 3) &&
+                              !GetDefault<UExpeditionLocalSettings>()->bReduceTorchFlashes &&
                               FApp::CanEverRender() && GetWorld() && GetWorld()->IsGameWorld() &&
                               GetNetMode() != NM_DedicatedServer;
         Flames[Index]->SetVisibility(bVisible);
@@ -209,6 +218,16 @@ void ADungeonRoomLightingRig::SetViewState(bool bNearby, bool bCurrent)
         {
             Flames[Index]->DeactivateImmediate();
         }
+    }
+}
+
+// 每个端仅对指派事件的实例调用。重新进入或重复装配不叠加亮度和组件。
+void ADungeonRoomLightingRig::UseEventLighting()
+{
+    if (RoomRole == EDungeonRoomRole::Treasure)
+    {
+        RoomRole = EDungeonRoomRole::Event;
+        Configure();
     }
 }
 
@@ -241,7 +260,8 @@ void ADungeonRoomLightingRig::Tick(float DeltaSeconds)
     const bool bCurrent = ContainsPlayerLocation(Pawn->GetActorLocation());
     const bool bNearby = Position.SizeSquared2D() < FMath::Square(2700.f);
     SetViewState(bNearby, bCurrent);
-    if (bCurrentRoom)
+    // SetViewState 已设置恒定照明；减闪时保留照明基值并跳过火焰粒子和逐帧亮度扰动。
+    if (bCurrentRoom && !GetDefault<UExpeditionLocalSettings>()->bReduceTorchFlashes)
     {
         const float Time = GetWorld()->GetTimeSeconds();
         for (int32 Index = 0; Index < 4; ++Index)

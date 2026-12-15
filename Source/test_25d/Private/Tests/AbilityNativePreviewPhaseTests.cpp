@@ -5,8 +5,11 @@
 #include "AbilityGraphTestAbility.h"
 #include "AbilityNativeFireBoltProfileTestTypes.h"
 #include "AbilityNativePhaseScalarTestTypes.h"
+#include "AbilityServerTransportTestPlayerState.h"
 #include "DungeonPlayerRunTestTypes.h"
 #include "AbilitySystem/Ability/MyBeamSpell.h"
+#include "AbilitySystem/Ability/PerfectDodgeAbility.h"
+#include "GameFramework/CharacterMovementComponent.h"
 #include "AbilitySystem/Ability/MyArcaneShardAbility.h"
 #include "AbilitySystem/Ability/MyOrbitingFireBoltAbility.h"
 #include "AbilitySystem/Data/OrbitingFireBoltConfig.h"
@@ -55,7 +58,7 @@ namespace AbilityNativePreviewPhaseTests
         FPlayer()
         {
             Source->Destroy();
-            State = World->SpawnActor<AMyPlayerState>();
+            State = World->SpawnActor<AAbilityServerTransportTestPlayerState>();
             State->Profession = EPlayerProfession::Mage;
             Pawn = World->SpawnActor<ADungeonPlayerRunTestPawn>();
             Pawn->Tags = {TEXT("Player")};
@@ -121,9 +124,9 @@ namespace AbilityNativePreviewPhaseTests
             else
             {
                 FGameplayAbilitySpec Spec(Row.Base.AbilityClass, 1, INDEX_NONE, State);
-                Spec.DynamicAbilityTags.AddTag(InputSlot());
+                Spec.GetDynamicSpecSourceTags().AddTag(InputSlot());
                 // 原开关输入要求正式装备状态；预览授予由BeginPreview自动加此Tag，正式对照也须真实装备。
-                Spec.DynamicAbilityTags.AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
+                Spec.GetDynamicSpecSourceTags().AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
                 Handle = PlayerASC->GiveAbility(Spec);
             }
             auto* Spec = PlayerASC->FindAbilitySpecFromHandle(Handle);
@@ -244,6 +247,72 @@ namespace AbilityNativePreviewPhaseTests
         }
     };
 } // namespace AbilityNativePreviewPhaseTests
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FNativeBeamRelationshipTest, "test_25d.CombatRelationships.ActualElectrocute",
+                                 EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+/** 正式引导进入 Notify 后分别用移动/闪避打断，确认原任务停止且不会产生松键的末段伤害。 */
+bool FNativeBeamRelationshipTest::RunTest(const FString&)
+{
+    using namespace AbilityNativePreviewPhaseTests;
+    for (const bool bDodge : {false, true})
+    {
+        FPlayer F;
+        FString Error;
+        const auto* Row = F.Definition(true, Error);
+        auto* Ability = Row ? Cast<UMyBeamSpell>(F.Grant(*Row, false, Error)) : nullptr;
+        if (!TestNotNull(TEXT("Authored beam"), Ability) ||
+            !TestTrue(TEXT("Bind damage"), F.DamageDependency(Ability, UAbilityNativeThunderScalarEffect::StaticClass(),
+                                                              UAbilityNativeThunderScalarEffect::GetDamageTag(), 13.f)) ||
+            !TestNotNull(TEXT("Bind montage"), F.MontageDependency(Ability)))
+        {
+            return false;
+        }
+        F.Pawn->GetCharacterMovement()->SetMovementMode(MOVE_Walking);
+        const auto Dodge = F.PlayerASC->GiveAbility(FGameplayAbilitySpec(UPerfectDodgeAbility::StaticClass(), 1));
+        FPredictionKey Key;
+        Key.Current = 3061;
+        F.PlayerASC->CallServerTryActivateAbility(F.Handle, false, Key);
+        if (!TestTrue(TEXT("Server accepted cast"), Ability->IsActive()))
+        {
+            return false;
+        }
+        auto* Hit = new FGameplayAbilityTargetData_SingleTargetHit();
+        Hit->HitResult =
+            FHitResult(F.Target, F.Target->GetCapsuleComponent(), F.Target->GetActorLocation(), FVector::UpVector);
+        Hit->HitResult.bBlockingHit = true;
+        FGameplayAbilityTargetDataHandle Data;
+        Data.Add(Hit);
+        F.PlayerASC->ServerSetReplicatedTargetData(F.Handle, Ability->GetCurrentActivationInfo().GetActivationPredictionKey(),
+                                                   Data, FGameplayTag(), FPredictionKey());
+        FGameplayEventData Payload;
+        Payload.EventTag = FGameplayTag::RequestGameplayTag(TEXT("Event.Montage.Electrocute"));
+        F.PlayerASC->HandleGameplayEvent(Payload.EventTag, &Payload);
+        F.World->GetTimerManager().Tick(0.f);
+        F.Step(.12f);
+        TestTrue(TEXT("Notify applies shock"), ICombatInterface::Execute_IsBeingShocked(F.Target));
+        TestFalse(TEXT("Press gate is open"),
+                  F.PlayerASC->HasMatchingGameplayTag(FMyGameplayTags::Get().Player_Block_InputPressed));
+        const float Health = F.Health();
+        TestTrue(TEXT("Period ran"), Health < 10000.f);
+        if (bDodge)
+        {
+            TestTrue(TEXT("Server admits dodge"), F.PlayerASC->TryActivateAbility(Dodge));
+            TestTrue(TEXT("Dodge owns movement now"), F.PlayerASC->FindAbilitySpecFromHandle(Dodge)->IsActive());
+            F.PlayerASC->CancelAbilityHandle(Dodge);
+        }
+        else
+        {
+            TestTrue(TEXT("Ordinary movement accepted"), F.PlayerASC->RequestOrdinaryMovement());
+        }
+        TestFalse(TEXT("Channel ended"), Ability->IsActive());
+        TestFalse(TEXT("Target shock removed"), ICombatInterface::Execute_IsBeingShocked(F.Target));
+        TestFalse(TEXT("No stale input lock"),
+                  F.PlayerASC->HasMatchingGameplayTag(FMyGameplayTags::Get().Player_Block_InputHeld));
+        F.Step(.5f);
+        TestEqual(TEXT("No final or delayed damage after interruption"), F.Health(), Health);
+    }
+    return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(
     FNativeBeamPreviewDefaultInput,
@@ -1012,8 +1081,8 @@ bool FActualShardDirectoryPreview::RunTest(const FString&)
         else
         {
             FGameplayAbilitySpec Spec(Row->Base.AbilityClass, 1, INDEX_NONE, F.State);
-            Spec.DynamicAbilityTags.AddTag(Tag);
-            Spec.DynamicAbilityTags.AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
+            Spec.GetDynamicSpecSourceTags().AddTag(Tag);
+            Spec.GetDynamicSpecSourceTags().AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
             F.Handle = F.PlayerASC->GiveAbility(Spec);
         }
         // 两次真实施法使用同一ASC；只统一测试起始属性，旧冷却在下方真实到期后才进入下一轮。
@@ -1062,9 +1131,8 @@ bool FActualShardDirectoryPreview::RunTest(const FString&)
             return false;
         }
         // 原二次按键产生GAS InputPressed；不直接调用OnConfirmPress或任何GA私有业务函数。
-        AddInfo(FString::Printf(TEXT("Shard confirmation keys: active=%d spec=%d"),
-                                Active->GetCurrentActivationInfo().GetActivationPredictionKey().Current,
-                                Spec->ActivationInfo.GetActivationPredictionKey().Current));
+        AddInfo(FString::Printf(TEXT("Shard confirmation key: %d"),
+                                Active->GetCurrentActivationInfo().GetActivationPredictionKey().Current));
         F.PlayerASC->AbilityInputTagReleased(Tag);
         F.PlayerASC->AbilityInputTagPressed(Tag);
         auto* Hit = new FGameplayAbilityTargetData_SingleTargetHit();

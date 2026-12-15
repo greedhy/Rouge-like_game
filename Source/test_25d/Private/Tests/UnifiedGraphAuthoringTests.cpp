@@ -37,8 +37,8 @@ namespace
                 bToggle ? UAbilityGraphToggleTestAbility::StaticClass() : UAbilityGraphTestAbility::StaticClass(), 3);
             if (bToggle)
             {
-                Spec.DynamicAbilityTags.AddTag(FGameplayTag::RequestGameplayTag(TEXT("InputTag.LMB")));
-                Spec.DynamicAbilityTags.AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
+                Spec.GetDynamicSpecSourceTags().AddTag(FGameplayTag::RequestGameplayTag(TEXT("InputTag.LMB")));
+                Spec.GetDynamicSpecSourceTags().AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
             }
             Handle = ASC->GiveAbility(Spec);
             Ability =

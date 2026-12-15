@@ -16,6 +16,8 @@ UWorkshopWaterShallows::UWorkshopWaterShallows()
     ManaCost = 13.f;
     Cooldown = 6.f;
     SpellName = NSLOCTEXT("SkillCards", "WaterShallows", "水纹浅滩");
+    SpellUsage = NSLOCTEXT("SkillCards", "WaterShallowsUsage",
+                           "指向地面按技能键铺设水地，使踏入的敌人潮湿；可接凝潮冻土、雷沼通电或升潮化雾。");
     SpellSummary = NSLOCTEXT("SkillCards", "WaterShallowsSummary", "在落点生成持续 6 秒的水地，使踏入的敌人潮湿。");
 
     auto* Surface = FObjectInitializer::Get().CreateDefaultSubobject<UAbilityElementSurfaceNodeConfig>(

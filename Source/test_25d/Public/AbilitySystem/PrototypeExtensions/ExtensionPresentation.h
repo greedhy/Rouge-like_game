@@ -14,7 +14,7 @@ struct FExtensionMarkView
     UPROPERTY(BlueprintReadOnly)
     int32 Id = 0;
     UPROPERTY(BlueprintReadOnly)
-    FVector Position;
+    FVector Position = FVector::ZeroVector;
     UPROPERTY(BlueprintReadOnly)
     int32 Layers = 0;
     UPROPERTY(BlueprintReadOnly)

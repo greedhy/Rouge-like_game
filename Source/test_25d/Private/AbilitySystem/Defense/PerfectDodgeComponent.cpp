@@ -1,6 +1,9 @@
 // 调用链：GA/注册节点预约并Commit -> Begin固定起点 -> 原攻击适配器确认 -> 时间服务；Tick推进共享GroundDash。
 #include "AbilitySystem/Defense/PerfectDodgeComponent.h"
+#include "AbilitySystem/Ability/PerfectDodgeAbility.h"
+#include "AbilitySystem/MyAbilitySystemComponent.h"
 #include "AbilitySystem/MyAbilitySystemLibrary.h"
+#include "Character/PlayerCharacter.h"
 #include "AbilitySystemComponent.h"
 #include "Components/CapsuleComponent.h"
 #include "Engine/World.h"
@@ -15,6 +18,7 @@
 #include "NiagaraFunctionLibrary.h"
 #include "PureMass/PureMassSubsystem.h"
 #include "Roguelike/DungeonRunDirector.h"
+#include "Roguelike/DungeonRunController.h"
 
 bool FPerfectDodgeSettings::Validate(FString& Error) const
 {
@@ -60,7 +64,7 @@ bool UPerfectDodgeComponent::CanStart(ACharacter* Character, bool bPreflightGrou
 {
     FAbilitySourceToken Token;
     FString Error;
-    if (!Character || !Character->GetWorld() || Character->GetNetMode() != NM_Standalone ||
+    if (!Character || !Character->GetWorld() || !Character->HasAuthority() ||
         !AbilityExecutionIdentity::CaptureSource(Character, Token, Error) ||
         (!bPreflightGroundHandoff && !Character->GetCharacterMovement()->IsMovingOnGround()) ||
         UAbilityMovementOwnershipComponent::HasActiveClaim(Character))
@@ -87,7 +91,7 @@ FGuid UPerfectDodgeComponent::Reserve(const FAbilitySourceToken& InSource, UObje
     {
         if (Error.IsEmpty())
         {
-            Error = TEXT("Dodge requires a live grounded standalone Character with free movement.");
+            Error = TEXT("Dodge requires a live grounded authoritative Character with free movement.");
         }
         return {};
     }
@@ -126,10 +130,21 @@ bool UPerfectDodgeComponent::Begin(FGuid Execution)
     WitnessHalfHeight = Character->GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
     StartTime = Now();
     bBegun = true;
-    // 注册节点和专用GA都由组件持有这一次ASC计数，完整后摇结束/取消时成对归还。
-    BlockedASC = Source.ASC;
-    BlockedASC->BlockAbilitiesWithTags(FGameplayTagContainer(FGameplayTag::RequestGameplayTag(TEXT("Abilities"))));
-    if (Settings.DodgeEffect)
+    // 专用翻滚 GA 由关系资产决定阻止范围。独立图节点没有该 GA 的活动 Spec，保留原计数并在 Finish 归还。
+    const auto* ASC = Cast<UMyAbilitySystemComponent>(Source.ASC.Get());
+    if (!ASC || !ASC->TagRelationshipMapping || !ExecutionOwner->IsA<UPerfectDodgeAbility>())
+    {
+        BlockedASC = Source.ASC;
+        BlockedASC->BlockAbilitiesWithTags(FGameplayTagContainer(FGameplayTag::RequestGameplayTag(TEXT("Abilities"))));
+    }
+    if (Settings.DodgeEffect && Character->GetNetMode() != NM_Standalone)
+    {
+        if (auto* Player = Cast<APlayerCharacter>(Character))
+        {
+            Player->MulticastDodgeFeedback(Settings.DodgeEffect, Settings.MoveDuration);
+        }
+    }
+    else if (Settings.DodgeEffect)
     {
         DodgeVisual = UNiagaraFunctionLibrary::SpawnSystemAttached(
             Settings.DodgeEffect, Character->GetRootComponent(), NAME_None, FVector::ZeroVector, FRotator::ZeroRotator,
@@ -222,6 +237,22 @@ void UPerfectDodgeComponent::RewardAttack(FGuid AttackId)
         RewardedAttacks.RemoveAt(0);
     }
     NextRewardTime = Now() + Settings.RewardLock;
+    // 联机奖励只缩短自己的行动后摇。位移与免伤原有的时间上限不变，队友和世界继续正常推进。
+    if (GetWorld()->GetNetMode() != NM_Standalone)
+    {
+        if (auto* Player = Cast<APlayerCharacter>(GetOwner()))
+        {
+            if (Settings.PerfectEffect)
+            {
+                Player->MulticastDodgeFeedback(Settings.PerfectEffect, .45f);
+            }
+            if (auto* Controller = Cast<ADungeonRunController>(Player->GetController()))
+            {
+                Controller->NotifyPerfectDodge();
+            }
+        }
+        return;
+    }
     FString Error;
     RewardLease = Time->Acquire(Source, Settings.Reward, this, Error);
     if (!RewardLease.IsValid())
@@ -432,7 +463,8 @@ void UPerfectDodgeComponent::TickComponent(float DeltaTime, ELevelTick TickType,
             ReleaseMovement();
         }
     }
-    if (Age >= Settings.Recovery)
+    const bool bPartyPerfect = GetWorld()->GetNetMode() != NM_Standalone && WasPerfect(CurrentId);
+    if (Age >= (bPartyPerfect ? Settings.MoveDuration : Settings.Recovery))
     {
         Finish(CurrentId, false);
     }

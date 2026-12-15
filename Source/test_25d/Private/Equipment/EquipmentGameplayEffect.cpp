@@ -10,7 +10,7 @@ UEquipmentGameplayEffect::UEquipmentGameplayEffect()
 {
     DurationPolicy = EGameplayEffectDurationType::Infinite;
     Period = FScalableFloat(0.f);
-    StackingType = EGameplayEffectStackingType::None;
+    // UGameplayEffect 默认为不堆叠。校验仍会拒绝改过堆叠策略的资产。
 }
 
 // 普通与随机装备维持原有加法权限，不能通过数据配置获得暗金的乘法能力。

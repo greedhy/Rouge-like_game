@@ -6,6 +6,7 @@
 #include "Backpack/BackpackComponent.h"
 #include "Backpack/ItemDefinition.h"
 #include "AbilitySystem/MyAttributeSet.h"
+#include "AbilitySystem/LegacyGameplayEffectStacking.h"
 #include "AbilitySystemComponent.h"
 #include "Player/MyPlayerState.h"
 #include "Tests/EquipmentTestEffects.h"
@@ -74,9 +75,11 @@ bool FUniqueEquipmentValidationTest::RunTest(const FString& Parameters)
     Unique->DurationPolicy = EGameplayEffectDurationType::Instant;
     TestFalse(TEXT("Instant unique effects remain forbidden"), Unique->IsSafeEquipmentEffect(1.f));
     Unique->DurationPolicy = EGameplayEffectDurationType::Infinite;
-    Unique->StackingType = EGameplayEffectStackingType::AggregateByTarget;
+    TestTrue(TEXT("The fixture uses the engine's aggregate-by-target policy"),
+             LegacyGameplayEffectStacking::ConfigureTransient(*Unique, EGameplayEffectStackingType::AggregateByTarget));
     TestFalse(TEXT("Stacked unique effects remain forbidden"), Unique->IsSafeEquipmentEffect(1.f));
-    Unique->StackingType = EGameplayEffectStackingType::None;
+    TestTrue(TEXT("The fixture restores the engine's nonstacking policy"),
+             LegacyGameplayEffectStacking::ConfigureTransient(*Unique, EGameplayEffectStackingType::None));
     Unique->Executions.AddDefaulted();
     TestFalse(TEXT("Execution calculations remain forbidden"), Unique->IsSafeEquipmentEffect(1.f));
     Unique->Executions.Reset();

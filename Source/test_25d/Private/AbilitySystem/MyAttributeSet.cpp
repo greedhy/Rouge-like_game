@@ -18,7 +18,10 @@
 #include "test_25d/MyLogChannels.h"
 #include "Terrain/TerrainStatusComponent.h"
 #include "Roguelike/DungeonRunDirector.h"
+#include "Roguelike/DungeonDownCause.h"
+#include "Roguelike/DungeonPlayerCharacter.h"
 #include "Player/MyPlayerState.h"
+#include "AbilitySystem/LegacyGameplayEffectStacking.h"
 
 UMyAttributeSet::UMyAttributeSet()
 {
@@ -486,6 +489,10 @@ void UMyAttributeSet::HandleIncomingDamage(const FEffectProperties& Props, bool 
         {
             Context->ResolvedHealthDamage = HealthRemoved;
         }
+        auto* DownedTarget = bFatal && PreviousHealth > 0.f && HealthRemoved > 0.f
+                                 ? Cast<ADungeonPlayerCharacter>(Props.TargetAvatarActor) : nullptr;
+        const bool bCaptureDown = DownedTarget && DownedTarget->HasAuthority() && !DownedTarget->IsDungeonDowned();
+        const FString FatalCause = bCaptureDown ? DungeonDownCause::DescribeHit(Props, bPeriodic) : FString{};
         SetHealth(NewHealth);
 
         if (bFatal)
@@ -499,6 +506,14 @@ void UMyAttributeSet::HandleIncomingDamage(const FEffectProperties& Props, bool 
                 const FName VictimRoom = bNewEnemyDeath ? Enemy->MonsterRoomId : NAME_None;
                 const auto Rank = bNewEnemyDeath ? Enemy->GetLootRank() : EEnemyLootRank::None;
                 CombatInterface->Die(UMyAbilitySystemLibrary::GetDeathImpulse(Props.EffectContextHandle));
+                // Die 确认实际倒地后，用此前采集的本次命中替换通用提示。护盾全吸收或已倒地不会覆盖战报。
+                if (bCaptureDown && IsValid(DownedTarget) && DownedTarget->IsDungeonDowned())
+                {
+                    if (auto* Director = ADungeonRunDirector::Find(DownedTarget->GetWorld()))
+                    {
+                        DungeonDownCause::Record(*Director, *DownedTarget, FatalCause);
+                    }
+                }
                 if ((Rank == EEnemyLootRank::Normal || Rank == EEnemyLootRank::Elite) && IsValid(Enemy) &&
                     FMath::Abs(Enemy->GetDungeonPoolLease()) == EnemyLife && Enemy->IsDead_Implementation())
                 {
@@ -632,7 +647,11 @@ void UMyAttributeSet::Debuff(const FEffectProperties& Props)
     }
     TargetTagsComponent->SetAndApplyTargetTagChanges(TagContainer);
 
-    Effect->StackingType = EGameplayEffectStackingType::AggregateBySource;
+    if (!ensureMsgf(LegacyGameplayEffectStacking::ConfigureTransient(*Effect, EGameplayEffectStackingType::AggregateBySource),
+                    TEXT("Unable to configure the legacy periodic debuff's stacking policy.")))
+    {
+        return;
+    }
     Effect->StackLimitCount = 1;
 
     const int32 Index = Effect->Modifiers.Num();

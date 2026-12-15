@@ -9,6 +9,7 @@
 #include "Player/MyPlayerState.h"
 #include "GameFramework/PlayerController.h"
 #include "AbilitySystem/PrototypeExtensions/ExtensionIntegration.h"
+#include "Game/VerifiedLocalSave.h"
 #include "Kismet/GameplayStatics.h"
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
@@ -81,7 +82,7 @@ static FAutoConsoleCommand ExtensionSaveSnapshot(
                     if (!Player || !State)
                         continue;
                     Player->SaveProgress_Implementation(TEXT("Batch5QA"));
-                    auto* Save = Cast<ULoadScreenSaveGame>(UGameplayStatics::LoadGameFromSlot(GI->LoadSlotName, 0));
+                    auto* Save = Cast<ULoadScreenSaveGame>(FVerifiedLocalSave::LoadGameFromSlot(GI->LoadSlotName, 0));
                     if (!Save)
                         continue;
                     auto Row = MakeShared<FJsonObject>();

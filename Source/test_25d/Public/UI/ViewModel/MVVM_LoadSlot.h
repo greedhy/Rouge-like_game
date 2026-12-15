@@ -1,4 +1,4 @@
-// Fill out your copyright notice in the Description page of Project Settings.
+// 选档 HUD → ApplySaveData → 原始地图字段与只读远征提示 → 已有槽位控件。
 
 #pragma once
 
@@ -27,6 +27,8 @@ public:
     // 用读档结果刷新槽位。无法读取的文件仍可被选中后删除。
     void ApplySaveData(const ULoadScreenSaveGame* Save);
     bool bUnreadable = false;
+    /** 仅供当前槽位显示，不能写到地图名。 */
+    FString ExpeditionLabel;
 
     UPROPERTY()
     int32 SlotIndex;

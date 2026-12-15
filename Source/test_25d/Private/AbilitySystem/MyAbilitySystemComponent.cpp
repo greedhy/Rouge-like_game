@@ -5,10 +5,10 @@
  */
 // 主要调用链：玩家控制器输入/技能菜单RPC/角色初始化 → ASC授予、激活、换槽与恢复 → GAS能力执行及UI委托；装备专属能力由EquipmentComponent管理。
 #include "AbilitySystem/MyAbilitySystemComponent.h"
+#include "AbilitySystem/Data/AbilityTagRelationshipMapping.h"
+#include "Roguelike/DungeonRunDirector.h"
 #include "Equipment/EquipmentComponent.h"
 #include "Player/MyPlayerState.h"
-// Fill out your copyright notice in the Description page of Project Settings.
-
 #include "AbilitySystemBlueprintLibrary.h"
 #include "MyAbilityTypes.h"
 #include "MyGameplayTags.h"
@@ -24,6 +24,7 @@
 #include "AbilitySystem/Ability/StanderWeaponActionAbility.h"
 #include "AbilitySystem/Combo/StanderComboComponent.h"
 #include "Character/StanderPlayer.h"
+#include "GameFramework/PlayerController.h"
 #include "Animation/AnimInstance.h"
 #include "Animation/AnimMontage.h"
 #include "Net/UnrealNetwork.h"
@@ -33,6 +34,33 @@
 #include "NiagaraFunctionLibrary.h"
 #include "NiagaraSystem.h"
 #include "TimerManager.h"
+
+namespace
+{
+    bool UsesStanderAim(const UGameplayAbility* Ability)
+    {
+        return Cast<UStanderAbility>(Ability) || Cast<UStanderWeaponActionAbility>(Ability);
+    }
+
+    // WaitInputPress/Release 使用激活实例的键。并行实例可以共享空键，同一键只应唤醒一次。
+    void ForwardActiveInputEvent(UAbilitySystemComponent& ASC, const FGameplayAbilitySpec& Spec,
+                                 EAbilityGenericReplicatedEvent::Type Event)
+    {
+        TArray<FPredictionKey, TInlineAllocator<2>> Keys;
+        for (const UGameplayAbility* Instance : Spec.GetAbilityInstances())
+        {
+            if (Instance && Instance->IsActive())
+            {
+                Keys.AddUnique(Instance->GetCurrentActivationInfo().GetActivationPredictionKey());
+            }
+        }
+
+        for (const FPredictionKey& Key : Keys)
+        {
+            ASC.InvokeReplicatedEvent(Event, Spec.Handle, Key);
+        }
+    }
+}
 
 void UMyAbilitySystemComponent::MulticastPlayElementPulse_Implementation(const FSoftObjectPath& SystemPath,
                                                                          FVector Location, float Radius)
@@ -71,6 +99,7 @@ void UMyAbilitySystemComponent::InitAbilityActorInfo(AActor* InOwnerActor, AActo
     const TWeakObjectPtr<AActor> CurrentAvatar(GetAvatarActor());
     if (PreviousAvatar != CurrentAvatar)
     {
+        InterruptedInputs.Reset();
         // 以 Super 完成后的真实绑定为准；同 Pawn 重复初始化不撤销当前预览或重复建立订阅。
         OnAvatarBindingChanged.Broadcast(PreviousAvatar.Get(), CurrentAvatar.Get());
     }
@@ -118,12 +147,22 @@ void UMyAbilitySystemComponent::GetLifetimeReplicatedProps(TArray<FLifetimePrope
 {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
     DOREPLIFETIME_CONDITION(UMyAbilitySystemComponent, StanderOwnerMontage, COND_OwnerOnly);
+    DOREPLIFETIME_CONDITION(UMyAbilitySystemComponent, bServerBlocksMoveInput, COND_OwnerOnly);
 }
 
 // Mirror the authoritative montage clock, including timeline rate changes and interrupted stops.
 void UMyAbilitySystemComponent::PreReplication(IRepChangedPropertyTracker& ChangedPropertyTracker)
 {
     Super::PreReplication(ChangedPropertyTracker);
+    if (const auto* Pawn = Cast<APawn>(GetAvatarActor()); Pawn && Pawn->IsPlayerControlled())
+    {
+        static const FGameplayTagContainer Move(CombatActionTags::Move);
+        bServerBlocksMoveInput = !CanStartAction(Move);
+    }
+    else
+    {
+        bServerBlocksMoveInput = false;
+    }
     const auto* Ability = GetAnimatingAbility();
     const auto& Rep = GetRepAnimMontageInfo();
     auto* Montage = Cast<UAnimMontage>(Rep.Animation);
@@ -234,6 +273,11 @@ void UMyAbilitySystemComponent::AddCharacterAbilities(const TArray<TSubclassOf<U
 {
     for (const TSubclassOf<UGameplayAbility> AbilityClass : StartupAbilities)
     {
+        // 本机占有、职业进度恢复可能先后触达同一个 PlayerState ASC。已有实例保留实际槽位、等级和冷却。
+        if (!AbilityClass || FindAbilitySpecFromClass(AbilityClass))
+        {
+            continue;
+        }
         FGameplayAbilitySpec AbilitySpec = FGameplayAbilitySpec(AbilityClass, 1);
         if (const UMyGameplayAbility* MyAbility = Cast<UMyGameplayAbility>(AbilitySpec.Ability))
         {
@@ -241,8 +285,8 @@ void UMyAbilitySystemComponent::AddCharacterAbilities(const TArray<TSubclassOf<U
             {
                 continue;
             }
-            AbilitySpec.DynamicAbilityTags.AddTag(MyAbility->StartupInputTag);
-            AbilitySpec.DynamicAbilityTags.AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
+            AbilitySpec.GetDynamicSpecSourceTags().AddTag(MyAbility->StartupInputTag);
+            AbilitySpec.GetDynamicSpecSourceTags().AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
             GiveAbility(AbilitySpec);
         }
     }
@@ -279,13 +323,13 @@ void UMyAbilitySystemComponent::EnsureIntrinsicStartupAbilities(
             if (ExistingAbility && ExistingAbility->IsIntrinsicAbility())
             {
                 ClearSlot(Existing);
-                Existing->DynamicAbilityTags.AddTag(Ability->StartupInputTag);
+                Existing->GetDynamicSpecSourceTags().AddTag(Ability->StartupInputTag);
                 MarkAbilitySpecDirty(*Existing, true);
             }
             continue;
         }
-        Candidate.DynamicAbilityTags.AddTag(Ability->StartupInputTag);
-        Candidate.DynamicAbilityTags.AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
+        Candidate.GetDynamicSpecSourceTags().AddTag(Ability->StartupInputTag);
+        Candidate.GetDynamicSpecSourceTags().AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
         GiveAbility(Candidate);
     }
 }
@@ -296,8 +340,12 @@ void UMyAbilitySystemComponent::AddCharacterPassiveAbilities(
 {
     for (const TSubclassOf<UGameplayAbility> AbilityClass : StartupPassiveAbilities)
     {
+        if (!AbilityClass || FindAbilitySpecFromClass(AbilityClass))
+        {
+            continue;
+        }
         FGameplayAbilitySpec AbilitySpec = FGameplayAbilitySpec(AbilityClass, 1);
-        AbilitySpec.DynamicAbilityTags.AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
+        AbilitySpec.GetDynamicSpecSourceTags().AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
         const FGameplayAbilitySpecHandle Handle = GiveAbility(AbilitySpec);
         TryActivateAbility(Handle);
     }
@@ -306,7 +354,7 @@ void UMyAbilitySystemComponent::AddCharacterPassiveAbilities(
 // 跳过开关技能，对匹配输入标签的普通技能尝试激活。
 void UMyAbilitySystemComponent::AbilityInputTagHeld(const FGameplayTag& InputTag)
 {
-    if (!InputTag.IsValid())
+    if (!InputTag.IsValid() || InterruptedInputs.Contains(InputTag))
         return;
     if (const auto* Player = Cast<AStanderPlayer>(GetAvatarActor());
         Player && (Player->ComboComponent->IsComboInput(*this, InputTag) ||
@@ -318,7 +366,7 @@ void UMyAbilitySystemComponent::AbilityInputTagHeld(const FGameplayTag& InputTag
     FScopedAbilityListLock ActiveScopeLoc(*this);
     for (auto& AbilitySpec : GetActivatableAbilities())
     {
-        if (AbilitySpec.DynamicAbilityTags.HasTagExact(InputTag))
+        if (AbilitySpec.GetDynamicSpecSourceTags().HasTagExact(InputTag))
         {
             const auto* Ability = Cast<UMyGameplayAbility>(AbilitySpec.Ability);
             if (Ability && (Ability->IsInputToggleAbility() || Ability->IsPressOnlyAbility()))
@@ -326,7 +374,24 @@ void UMyAbilitySystemComponent::AbilityInputTagHeld(const FGameplayTag& InputTag
             AbilitySpecInputPressed(AbilitySpec);
             if (!AbilitySpec.IsActive())
             {
-                TryActivateAbility(AbilitySpec.Handle);
+                auto* Stander = Cast<AStanderPlayer>(GetAvatarActor());
+                if (Stander && Stander->IsLocallyControlled() && !Stander->HasAuthority() && UsesStanderAim(Ability))
+                {
+                    FGameplayTagContainer FailureTags;
+                    if (AbilitySpec.Ability->CanActivateAbility(AbilitySpec.Handle, AbilityActorInfo.Get(), nullptr,
+                                                                nullptr, &FailureTags))
+                    {
+                        ServerStanderActionInput(Stander, InputTag, ReadLocalStanderAim(), AbilitySpec.Handle);
+                    }
+                    else
+                    {
+                        NotifyAbilityFailed(AbilitySpec.Handle, AbilitySpec.Ability.Get(), FailureTags);
+                    }
+                }
+                else
+                {
+                    TryActivateAbility(AbilitySpec.Handle);
+                }
             }
         }
     }
@@ -348,9 +413,8 @@ FGameplayTag UMyAbilitySystemComponent::GetAbilityTagFromSpec(const FGameplayAbi
 {
     if (AbilitySpec.Ability)
     {
-        for (FGameplayTag Tag :
-             AbilitySpec.Ability.Get()
-                 ->AbilityTags) //假定只含有一个包含Abilities的标签，目前游戏中包含3个 攻击、召唤、法术
+        // 项目能力在资产标签中声明一个 Abilities.* 身份。
+        for (FGameplayTag Tag : AbilitySpec.Ability->GetAssetTags())
         {
             if (Tag.MatchesTag(FGameplayTag::RequestGameplayTag(FName("Abilities"))))
             {
@@ -363,7 +427,7 @@ FGameplayTag UMyAbilitySystemComponent::GetAbilityTagFromSpec(const FGameplayAbi
 
 FGameplayTag UMyAbilitySystemComponent::GetInputTagFromSpec(const FGameplayAbilitySpec& AbilitySpec)
 {
-    for (FGameplayTag Tag : AbilitySpec.DynamicAbilityTags)
+    for (FGameplayTag Tag : AbilitySpec.GetDynamicSpecSourceTags())
     {
         if (Tag.MatchesTag(FGameplayTag::RequestGameplayTag(FName("InputTag"))))
         {
@@ -375,7 +439,7 @@ FGameplayTag UMyAbilitySystemComponent::GetInputTagFromSpec(const FGameplayAbili
 
 FGameplayTag UMyAbilitySystemComponent::GetStatusFromSpec(const FGameplayAbilitySpec& AbilitySpec)
 {
-    for (FGameplayTag StatusTag : AbilitySpec.DynamicAbilityTags)
+    for (FGameplayTag StatusTag : AbilitySpec.GetDynamicSpecSourceTags())
     {
         if (StatusTag.MatchesTag(FGameplayTag::RequestGameplayTag(FName("Abilities.Status"))))
         {
@@ -398,6 +462,11 @@ void UMyAbilitySystemComponent::UpgradeAttribute(const FGameplayTag& AttributeTa
 
 void UMyAbilitySystemComponent::ServerUpgradeAttribute_Implementation(const FGameplayTag& AttributeTag)
 {
+    // 加点来自菜单 RPC，不能仅依赖 HUD 禁用输入。冻结时既不发送升级事件，也不扣点。
+    if (ADungeonRunDirector::AreExpeditionActionsPaused(GetWorld()))
+    {
+        return;
+    }
     FGameplayEventData Payload;
     Payload.EventTag = AttributeTag;
     Payload.EventMagnitude = 1.f;
@@ -428,7 +497,7 @@ FGameplayAbilitySpec* UMyAbilitySystemComponent::GetSpecFromAbilityTag(const FGa
     FScopedAbilityListLock ActiveScopeLoc(*this);
     for (FGameplayAbilitySpec& AbilitySpec : GetActivatableAbilities())
     {
-        for (FGameplayTag Tag : AbilitySpec.Ability.Get()->AbilityTags)
+        for (FGameplayTag Tag : AbilitySpec.Ability->GetAssetTags())
         {
             if (Tag.MatchesTag(AbilityTag))
             {
@@ -449,10 +518,10 @@ void UMyAbilitySystemComponent::ClientUpdateAbilityStatus_Implementation(const F
 
         // ✅ 同步状态标签
         const FMyGameplayTags& Tags = FMyGameplayTags::Get();
-        Spec->DynamicAbilityTags.RemoveTag(Tags.Abilities_Status_Eligible);
-        Spec->DynamicAbilityTags.RemoveTag(Tags.Abilities_Status_Unlocked);
-        Spec->DynamicAbilityTags.RemoveTag(Tags.Abilities_Status_Equipped);
-        Spec->DynamicAbilityTags.AddTag(StatusTag);
+        Spec->GetDynamicSpecSourceTags().RemoveTag(Tags.Abilities_Status_Eligible);
+        Spec->GetDynamicSpecSourceTags().RemoveTag(Tags.Abilities_Status_Unlocked);
+        Spec->GetDynamicSpecSourceTags().RemoveTag(Tags.Abilities_Status_Equipped);
+        Spec->GetDynamicSpecSourceTags().AddTag(StatusTag);
     }
     AbilityStatusChanged.Broadcast(AbilityTag, StatusTag, AbilityLevel);
 }
@@ -476,10 +545,11 @@ void UMyAbilitySystemComponent::UpdateAbilityStatuses(int32 Level)
             continue;
         if (Level < Info.LevelRequirement)
             continue;
-        if (GetSpecFromAbilityTag(Info.AbilityTag) == nullptr)
+        // 目录中的过渡行可能引用同一个 GA 类。已有类不再以另一个目录身份创建第二个 Spec。
+        if (Info.Ability && !GetSpecFromAbilityTag(Info.AbilityTag) && !FindAbilitySpecFromClass(Info.Ability))
         {
             FGameplayAbilitySpec AbilitySpec = FGameplayAbilitySpec(Info.Ability, 1);
-            AbilitySpec.DynamicAbilityTags.AddTag(FMyGameplayTags::Get().Abilities_Status_Eligible);
+            AbilitySpec.GetDynamicSpecSourceTags().AddTag(FMyGameplayTags::Get().Abilities_Status_Eligible);
             GiveAbility(AbilitySpec);
             MarkAbilitySpecDirty(AbilitySpec);
             ClientUpdateAbilityStatus(Info.AbilityTag, FMyGameplayTags::Get().Abilities_Status_Eligible, 1);
@@ -489,6 +559,11 @@ void UMyAbilitySystemComponent::UpdateAbilityStatuses(int32 Level)
 // 排除装备专属技能，消耗点数解锁或升级并同步等级状态。
 void UMyAbilitySystemComponent::ServerSpendSpellPoint_Implementation(const FGameplayTag& AbilityTag)
 {
+    // 待提交快照已包含技能等级和剩余点数，恢复后再接受新的升级。
+    if (ADungeonRunDirector::AreExpeditionActionsPaused(GetWorld()))
+    {
+        return;
+    }
     const auto* Catalog = UMyAbilitySystemLibrary::GetAbilityInfo(GetAvatarActor());
     const auto* Existing = GetSpecFromAbilityTag(AbilityTag);
     const auto& Tags = FMyGameplayTags::Get();
@@ -520,8 +595,8 @@ void UMyAbilitySystemComponent::ServerSpendSpellPoint_Implementation(const FGame
         FGameplayTag Status = GetStatusFromSpec(*AbilitySpec);
         if (Status.MatchesTagExact(GameplayTags.Abilities_Status_Eligible))
         {
-            AbilitySpec->DynamicAbilityTags.RemoveTag(GameplayTags.Abilities_Status_Eligible);
-            AbilitySpec->DynamicAbilityTags.AddTag(GameplayTags.Abilities_Status_Unlocked);
+            AbilitySpec->GetDynamicSpecSourceTags().RemoveTag(GameplayTags.Abilities_Status_Eligible);
+            AbilitySpec->GetDynamicSpecSourceTags().AddTag(GameplayTags.Abilities_Status_Unlocked);
             Status = GameplayTags.Abilities_Status_Unlocked;
         }
         else if (Status.MatchesTagExact(GameplayTags.Abilities_Status_Equipped) ||
@@ -579,15 +654,15 @@ FGameplayTag UMyAbilitySystemComponent::GetSlotFromAbilityTag(const FGameplayTag
 void UMyAbilitySystemComponent::ClearSlot(FGameplayAbilitySpec* Spec)
 {
     const FGameplayTag Slot = GetInputTagFromSpec(*Spec);
-    Spec->DynamicAbilityTags.RemoveTag(Slot);
+    Spec->GetDynamicSpecSourceTags().RemoveTag(Slot);
 }
 bool UMyAbilitySystemComponent::AbilityHasSlot(const FGameplayAbilitySpec& Spec, const FGameplayTag& Slot)
 {
-    return Spec.DynamicAbilityTags.HasTagExact(Slot);
+    return Spec.GetDynamicSpecSourceTags().HasTagExact(Slot);
 }
 bool UMyAbilitySystemComponent::AbilityHasSlot(FGameplayAbilitySpec* Spec, const FGameplayTag& Slot)
 {
-    for (FGameplayTag Tag : Spec->DynamicAbilityTags)
+    for (FGameplayTag Tag : Spec->GetDynamicSpecSourceTags())
     {
         if (Tag.MatchesTagExact(Slot))
         {
@@ -624,7 +699,7 @@ FGameplayAbilitySpec* UMyAbilitySystemComponent::GetSpecWithSlot(const FGameplay
     FScopedAbilityListLock ActiveScopeLock(*this);
     for (FGameplayAbilitySpec& AbilitySpec : GetActivatableAbilities())
     {
-        if (AbilitySpec.DynamicAbilityTags.HasTagExact(Slot))
+        if (AbilitySpec.GetDynamicSpecSourceTags().HasTagExact(Slot))
         {
             return &AbilitySpec;
         }
@@ -641,6 +716,11 @@ void UMyAbilitySystemComponent::ClientEquipAbility_Implementation(const FGamepla
 void UMyAbilitySystemComponent::ServerEquipAbility_Implementation(const FGameplayTag& AbilityTag,
                                                                   const FGameplayTag& Slot)
 {
+    // 阻止在冻结的技能栏之外换槽或切换被动能力。
+    if (ADungeonRunDirector::AreExpeditionActionsPaused(GetWorld()))
+    {
+        return;
+    }
     FGameplayAbilitySpec* Spec = GetSpecFromAbilityTag(AbilityTag);
     if (!Spec || !Slot.MatchesTag(FGameplayTag::RequestGameplayTag(TEXT("InputTag"))))
         return;
@@ -694,14 +774,14 @@ void UMyAbilitySystemComponent::ServerEquipAbility_Implementation(const FGamepla
             CancelAbilityHandle(OldSpec->Handle);
         }
         ClearSlot(OldSpec);
-        OldSpec->DynamicAbilityTags.RemoveTag(Tags.Abilities_Status_Equipped);
-        OldSpec->DynamicAbilityTags.AddTag(Tags.Abilities_Status_Unlocked);
+        OldSpec->GetDynamicSpecSourceTags().RemoveTag(Tags.Abilities_Status_Equipped);
+        OldSpec->GetDynamicSpecSourceTags().AddTag(Tags.Abilities_Status_Unlocked);
         MarkAbilitySpecDirty(*OldSpec, true);
         ClientUpdateAbilityStatus(OldTag, Tags.Abilities_Status_Unlocked, OldSpec->Level);
     }
     AssignSlotToAbility(*Spec, Slot);
-    Spec->DynamicAbilityTags.RemoveTag(Status);
-    Spec->DynamicAbilityTags.AddTag(Tags.Abilities_Status_Equipped);
+    Spec->GetDynamicSpecSourceTags().RemoveTag(Status);
+    Spec->GetDynamicSpecSourceTags().AddTag(Tags.Abilities_Status_Equipped);
     MarkAbilitySpecDirty(*Spec, true);
     if (bPassive)
         MulticastActivatePassiveEffect(AbilityTag, true);
@@ -724,16 +804,17 @@ void UMyAbilitySystemComponent::MulticastActivatePassiveEffect_Implementation(co
 }
 bool UMyAbilitySystemComponent::AbilityHasAnySlot(const FGameplayAbilitySpec& Spec)
 {
-    return Spec.DynamicAbilityTags.HasTag(FGameplayTag::RequestGameplayTag(FName("InputTag")));
+    return Spec.GetDynamicSpecSourceTags().HasTag(FGameplayTag::RequestGameplayTag(FName("InputTag")));
 }
 void UMyAbilitySystemComponent::AssignSlotToAbility(FGameplayAbilitySpec& Spec, const FGameplayTag& Slot)
 {
     ClearSlot(&Spec);
-    Spec.DynamicAbilityTags.AddTag(Slot);
+    Spec.GetDynamicSpecSourceTags().AddTag(Slot);
 }
 // 开关技能提交服务器切换，普通活动技能转发输入事件。
 void UMyAbilitySystemComponent::AbilityInputTagPressed(const FGameplayTag& InputTag)
 {
+    InterruptedInputs.Remove(InputTag);
     if (!InputTag.IsValid())
         return;
     if (auto* Player = Cast<AStanderPlayer>(GetAvatarActor()); Player)
@@ -746,7 +827,7 @@ void UMyAbilitySystemComponent::AbilityInputTagPressed(const FGameplayTag& Input
             }
             else if (Player->IsLocallyControlled())
             {
-                ServerStanderComboInput(Player, InputTag);
+                ServerStanderActionInput(Player, InputTag, ReadLocalStanderAim(), {});
             }
             return;
         }
@@ -759,7 +840,7 @@ void UMyAbilitySystemComponent::AbilityInputTagPressed(const FGameplayTag& Input
     FScopedAbilityListLock ActiveScopeLoc(*this);
     for (FGameplayAbilitySpec& AbilitySpec : GetActivatableAbilities())
     {
-        if (AbilitySpec.DynamicAbilityTags.HasTagExact(InputTag))
+        if (AbilitySpec.GetDynamicSpecSourceTags().HasTagExact(InputTag))
         {
             const auto* Ability = Cast<UMyGameplayAbility>(AbilitySpec.Ability);
             if (Ability && Ability->IsPressOnlyAbility())
@@ -779,27 +860,87 @@ void UMyAbilitySystemComponent::AbilityInputTagPressed(const FGameplayTag& Input
             if (AbilitySpec.IsActive())
             {
                 AbilitySpecInputPressed(AbilitySpec);
-                InvokeReplicatedEvent(EAbilityGenericReplicatedEvent::InputPressed, AbilitySpec.Handle,
-                                      AbilitySpec.ActivationInfo.GetActivationPredictionKey());
+                ForwardActiveInputEvent(*this, AbilitySpec, EAbilityGenericReplicatedEvent::InputPressed);
             }
         }
     }
 }
 
-// RPC 与单机使用相同的来源、门禁和时序检查。
-void UMyAbilitySystemComponent::ServerStanderComboInput_Implementation(AActor* ExpectedAvatar, FGameplayTag InputTag)
+FVector UMyAbilitySystemComponent::ReadLocalStanderAim() const
 {
-    if (auto* Player = Cast<AStanderPlayer>(GetAvatarActor()); Player && Player == ExpectedAvatar)
+    const auto* Avatar = Cast<AStanderPlayer>(GetAvatarActor());
+    const auto* Controller = AbilityActorInfo.IsValid() ? AbilityActorInfo->PlayerController.Get() : nullptr;
+    FHitResult Hit;
+    if (Avatar && Controller && Controller->IsLocalController() &&
+        Controller->GetHitResultUnderCursor(ECC_Visibility, false, Hit) && !Hit.ImpactPoint.ContainsNaN())
     {
-        if (Player->ComboComponent->IsWeaponActionInput(*this, InputTag))
+        return (Hit.ImpactPoint - Avatar->GetActorLocation()).GetSafeNormal2D();
+    }
+    return FVector::ZeroVector;
+}
+
+bool UMyAbilitySystemComponent::TryActivateStanderAction(FGameplayAbilitySpecHandle Spec, const FVector& Aim)
+{
+    const auto* Avatar = Cast<AStanderPlayer>(GetAvatarActor());
+    if (!Avatar || !Avatar->HasAuthority() || !Spec.IsValid())
+    {
+        return false;
+    }
+    const TGuardValue<FGameplayAbilitySpecHandle> SpecScope(StanderAimSpec, Spec);
+    const TGuardValue<FVector> AimScope(StanderInputAim, Aim.ContainsNaN() ? FVector::ZeroVector : Aim.GetSafeNormal2D());
+    return TryActivateAbility(Spec, false);
+}
+
+FVector UMyAbilitySystemComponent::ResolveStanderActionForward(FGameplayAbilitySpecHandle Spec) const
+{
+    const auto* Avatar = GetAvatarActor();
+    if (Spec.IsValid() && Spec == StanderAimSpec && !StanderInputAim.IsNearlyZero())
+    {
+        return StanderInputAim;
+    }
+    const FVector LocalAim = ReadLocalStanderAim();
+    return LocalAim.IsNearlyZero() && Avatar ? Avatar->GetActorForwardVector().GetSafeNormal2D() : LocalAim;
+}
+
+void UMyAbilitySystemComponent::ServerStanderActionInput_Implementation(
+    AActor* ExpectedAvatar, FGameplayTag InputTag, FVector_NetQuantizeNormal Aim, FGameplayAbilitySpecHandle HeldSpec)
+{
+    auto* Player = Cast<AStanderPlayer>(GetAvatarActor());
+    if (!Player || Player != ExpectedAvatar || !InputTag.IsValid() || Aim.ContainsNaN() ||
+        ADungeonRunDirector::AreExpeditionActionsPaused(GetWorld()))
+    {
+        return;
+    }
+    auto* Combo = Player->ComboComponent.Get();
+    if (!HeldSpec.IsValid())
+    {
+        if (Combo->IsWeaponActionInput(*this, InputTag))
         {
-            Player->ComboComponent->RequestWeaponActionInput(*this, InputTag);
+            Combo->RequestWeaponActionInput(*this, InputTag, Aim);
         }
         else
         {
-            Player->ComboComponent->RequestComboInput(InputTag);
+            Combo->RequestComboInputWithAim(InputTag, Aim);
         }
+        return;
     }
+    // 按住重复施放仍必须使用发起时的正式槽位。朝向不授予目标、伤害和施法资格。
+    auto* Spec = GetSpecWithSlot(InputTag);
+    if (!Spec || Spec->Handle != HeldSpec || Spec->IsActive() || !UsesStanderAim(Spec->Ability) ||
+        Combo->IsComboInput(*this, InputTag) ||
+        (Combo->IsWeaponHandoffPending() && Combo->IsWeaponActionInput(*this, InputTag)) ||
+        HasMatchingGameplayTag(FMyGameplayTags::Get().Player_Block_InputHeld))
+    {
+        return;
+    }
+    const auto Security = Spec->Ability->GetNetSecurityPolicy();
+    if (Security == EGameplayAbilityNetSecurityPolicy::ServerOnly ||
+        Security == EGameplayAbilityNetSecurityPolicy::ServerOnlyExecution)
+    {
+        return;
+    }
+    AbilitySpecInputPressed(*Spec);
+    TryActivateStanderAction(HeldSpec, Aim);
 }
 
 // 服务器校验输入槽及技能类型，再取消或激活开关技能。
@@ -810,26 +951,32 @@ void UMyAbilitySystemComponent::ServerToggleAbility_Implementation(FGameplayAbil
     const auto* Ability = Spec ? Cast<UMyGameplayAbility>(Spec->Ability) : nullptr;
     const auto& Tags = FMyGameplayTags::Get();
     if (!Ability || !Ability->IsInputToggleAbility() || !InputTag.IsValid() ||
-        !Spec->DynamicAbilityTags.HasTagExact(InputTag) || GetStatusFromSpec(*Spec) != Tags.Abilities_Status_Equipped ||
+        !Spec->GetDynamicSpecSourceTags().HasTagExact(InputTag) || GetStatusFromSpec(*Spec) != Tags.Abilities_Status_Equipped ||
         !InputTag.MatchesTag(FGameplayTag::RequestGameplayTag(TEXT("InputTag"))) ||
         InputTag.MatchesTag(FGameplayTag::RequestGameplayTag(TEXT("InputTag.Passive"))))
         return;
     if (Spec->IsActive())
+    {
         CancelAbilityHandle(AbilityHandle);
-    else if (!HasMatchingGameplayTag(Tags.Player_Block_InputPressed))
+    }
+    else if (!HasMatchingGameplayTag(Tags.Player_Block_InputPressed) &&
+             !ADungeonRunDirector::AreExpeditionActionsPaused(GetWorld()))
+    {
         TryActivateAbility(AbilityHandle);
+    }
 }
 
 // 跳过开关技能，为普通活动技能转发松开事件。
 void UMyAbilitySystemComponent::AbilityInputTagReleased(const FGameplayTag& InputTag)
 {
+    InterruptedInputs.Remove(InputTag);
     if (!InputTag.IsValid())
         return;
     FScopedAbilityListLock ActiveScopeLoc(*this);
 
     for (auto& AbilitySpec : GetActivatableAbilities())
     {
-        if (AbilitySpec.DynamicAbilityTags.HasTagExact(InputTag))
+        if (AbilitySpec.GetDynamicSpecSourceTags().HasTagExact(InputTag))
         {
             const auto* Ability = Cast<UMyGameplayAbility>(AbilitySpec.Ability);
             if (Ability && Ability->IsInputToggleAbility())
@@ -838,8 +985,7 @@ void UMyAbilitySystemComponent::AbilityInputTagReleased(const FGameplayTag& Inpu
             {
 
                 AbilitySpecInputReleased(AbilitySpec);
-                InvokeReplicatedEvent(EAbilityGenericReplicatedEvent::InputReleased, AbilitySpec.Handle,
-                                      AbilitySpec.ActivationInfo.GetActivationPredictionKey());
+                ForwardActiveInputEvent(*this, AbilitySpec, EAbilityGenericReplicatedEvent::InputReleased);
             }
         }
     }
@@ -862,8 +1008,8 @@ void UMyAbilitySystemComponent::AddCharacterAbilitiesFromSaveData(ULoadScreenSav
 
         FGameplayAbilitySpec LoadedAbilitySpec = FGameplayAbilitySpec(LoadedAbilityClass, Data.AbilityLevel);
 
-        LoadedAbilitySpec.DynamicAbilityTags.AddTag(Data.AbilitySlot);
-        LoadedAbilitySpec.DynamicAbilityTags.AddTag(Data.AbilityStatus);
+        LoadedAbilitySpec.GetDynamicSpecSourceTags().AddTag(Data.AbilitySlot);
+        LoadedAbilitySpec.GetDynamicSpecSourceTags().AddTag(Data.AbilityStatus);
         const auto* LoadedAbility = Cast<UMyGameplayAbility>(LoadedAbilitySpec.Ability);
         if (LoadedAbility && LoadedAbility->IsInputToggleAbility())
         {
@@ -871,11 +1017,11 @@ void UMyAbilitySystemComponent::AddCharacterAbilitiesFromSaveData(ULoadScreenSav
             // incompatible slot, and never restore a running toggle from a save.
             if (Data.AbilitySlot.MatchesTag(FGameplayTag::RequestGameplayTag(TEXT("InputTag.Passive"))))
             {
-                LoadedAbilitySpec.DynamicAbilityTags.RemoveTag(Data.AbilitySlot);
+                LoadedAbilitySpec.GetDynamicSpecSourceTags().RemoveTag(Data.AbilitySlot);
                 if (Data.AbilityStatus == FMyGameplayTags::Get().Abilities_Status_Equipped)
                 {
-                    LoadedAbilitySpec.DynamicAbilityTags.RemoveTag(Data.AbilityStatus);
-                    LoadedAbilitySpec.DynamicAbilityTags.AddTag(FMyGameplayTags::Get().Abilities_Status_Unlocked);
+                    LoadedAbilitySpec.GetDynamicSpecSourceTags().RemoveTag(Data.AbilityStatus);
+                    LoadedAbilitySpec.GetDynamicSpecSourceTags().AddTag(FMyGameplayTags::Get().Abilities_Status_Unlocked);
                 }
             }
             GiveAbility(LoadedAbilitySpec);

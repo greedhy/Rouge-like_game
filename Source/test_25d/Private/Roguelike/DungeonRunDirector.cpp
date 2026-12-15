@@ -1,5 +1,12 @@
 // 主要调用链：逐帧等待地图就绪 → 初始化本局 → 开始遭遇 → 分帧生成 → 死亡结算 → 清场或失败 → 退出清理。
 #include "Roguelike/DungeonRunDirector.h"
+#include "MyAbilityTypes.h"
+#include "Roguelike/DungeonDownCause.h"
+#include "Roguelike/ExpeditionGuideSettings.h"
+#include "Roguelike/ExpeditionDeparture.h"
+#include "Roguelike/ExpeditionSession.h"
+#include "StoneGolem/StoneGolemCharacter.h"
+#include "Algo/Count.h"
 #include "Engine/AssetManager.h"
 #include "Engine/StreamableManager.h"
 #include "Roguelike/DungeonGenerationRuntime.h"
@@ -8,18 +15,25 @@
 #include "Roguelike/DungeonRunEconomy.h"
 #include "Roguelike/DungeonRunProfile.h"
 #include "AbilitySystem/MyAttributeSet.h"
+#include "AbilitySystem/Defense/PerfectDodgeComponent.h"
 #include "AbilitySystem/Prototypes/PrototypeRuntime.h"
 #include "AbilitySystemBlueprintLibrary.h"
 #include "AbilitySystemComponent.h"
 #include "Actor/MyProjectile.h"
 #include "Backpack/BackpackComponent.h"
 #include "Backpack/ItemDefinition.h"
+#include "Boss/BossPatternDirectorComponent.h"
 #include "Character/EnemyCharacter.h"
 #include "Character/GruxEnemyCharacter.h"
 #include "Components/CapsuleComponent.h"
 #include "Components/SceneComponent.h"
 #include "Components/StaticMeshComponent.h"
+#include "Components/SkeletalMeshComponent.h"
+#include "Animation/AnimSequence.h"
+#include "Engine/SkeletalMesh.h"
+#include "UObject/ConstructorHelpers.h"
 #include "Engine/World.h"
+#include "Engine/GameInstance.h"
 #include "EngineUtils.h"
 #include "GameFramework/CharacterMovementComponent.h"
 #include "NavigationSystem.h"
@@ -39,11 +53,52 @@ namespace
     {
         return IsValid(Actor) && (!Actor->Implements<UCombatInterface>() || !ICombatInterface::Execute_IsDead(Actor));
     }
+
+    struct FGuardianSpawn
+    {
+        TSoftClassPtr<AEnemyCharacter> Class;
+        float HealthScale = 1.f;
+        int32 Guards = 2;
+    };
+
+    /** 新远征直接读取冻结的首领。旧存档和直接打开地图仍使用建立它们时的配置入口。 */
+    FGuardianSpawn SelectGuardian(const FDungeonGenerationManifest& Manifest, const UDungeonRunProfile& Profile)
+    {
+        if (Manifest.Content.Version >= 2)
+        {
+            return {Manifest.Content.GuardianClass, Manifest.Content.GuardianHealthScale, Manifest.Content.GuardCount};
+        }
+        if (Manifest.ExpeditionFloor > 0)
+        {
+            const auto* Region = GetDefault<UExpeditionGuideSettings>()->FindFloor(Manifest.ExpeditionFloor);
+            if (!Region)
+            {
+                return {};
+            }
+            return {Region->GuardianClass, Region->GuardianHealthScale, Region->GuardCount};
+        }
+        return {Profile.BossClass, 1.f, 2};
+    }
 } // namespace
 // 建立复制宿主和逐帧调度，等待地图就绪后初始化本局。
 ADungeonRunDirector::ADungeonRunDirector()
 {
     RootComponent = CreateDefaultSubobject<USceneComponent>(TEXT("Root"));
+    static ConstructorHelpers::FObjectFinder<USkeletalMesh> Mesh(
+        TEXT("/Game/RPGHeroSquad/Mesh/Character/SK_RPGHeroPolyart.SK_RPGHeroPolyart"));
+    static ConstructorHelpers::FObjectFinder<UAnimSequence> Idle(
+        TEXT("/Game/RPGHeroSquad/Animation/RPGHero/Anim_Idle_RPGHero.Anim_Idle_RPGHero"));
+    CartographerMesh = Mesh.Object;
+    CartographerIdle = Idle.Object;
+    static ConstructorHelpers::FObjectFinder<USkeletalMesh> Smith(
+        TEXT("/Game/RPGHeroSquad/Mesh/Character/SK_TinyHeroPolyart.SK_TinyHeroPolyart"));
+    static ConstructorHelpers::FObjectFinder<USkeletalMesh> Tutor(
+        TEXT("/Game/RPGHeroSquad/Mesh/Character/SK_TinyHeroGirlPolyart.SK_TinyHeroGirlPolyart"));
+    static ConstructorHelpers::FObjectFinder<UAnimSequence> TinyIdle(
+        TEXT("/Game/RPGHeroSquad/Animation/TinyHero/Anim_Idle_Normal_TinyHero.Anim_Idle_Normal_TinyHero"));
+    SmithMesh = Smith.Object;
+    TutorMesh = Tutor.Object;
+    ResidentIdle = TinyIdle.Object;
     bReplicates = true;
     bAlwaysRelevant = true;
     PrimaryActorTick.bCanEverTick = true;
@@ -54,8 +109,16 @@ void ADungeonRunDirector::GetLifetimeReplicatedProps(TArray<FLifetimeProperty>& 
 {
     Super::GetLifetimeReplicatedProps(OutLifetimeProps);
     DOREPLIFETIME(ADungeonRunDirector, RunId);
+    DOREPLIFETIME(ADungeonRunDirector, ExpeditionId);
+    DOREPLIFETIME(ADungeonRunDirector, ExpeditionFloor);
+    DOREPLIFETIME(ADungeonRunDirector, CommittedSafeRoom);
+    DOREPLIFETIME(ADungeonRunDirector, BlockedAutosave);
+    DOREPLIFETIME(ADungeonRunDirector, ExitVoteStatus);
+    DOREPLIFETIME(ADungeonRunDirector, ExitVoteRevision);
+    DOREPLIFETIME(ADungeonRunDirector, bExpeditionPartyReady);
     DOREPLIFETIME(ADungeonRunDirector, Phase);
     DOREPLIFETIME(ADungeonRunDirector, Rooms);
+    DOREPLIFETIME(ADungeonRunDirector, CartographerRoom);
     DOREPLIFETIME(ADungeonRunDirector, OpenDoors);
     DOREPLIFETIME(ADungeonRunDirector, FailureReason);
     DOREPLIFETIME(ADungeonRunDirector, ActiveRoom);
@@ -148,14 +211,52 @@ bool ADungeonRunDirector::AllowsCombat(const AActor* Source, const AActor* Targe
     return Run->GetRoomIndex(Source->GetActorLocation()) == Run->ActiveRoom &&
            Run->GetRoomIndex(Target->GetActorLocation()) == Run->ActiveRoom;
 }
+// 服务端按请求查询当前世界，不缓存跨地图的导演指针。房主通知队友返回后也不再受理迟到的操作。
+bool ADungeonRunDirector::AreExpeditionActionsPaused(const UWorld* World)
+{
+    const auto* Director = Find(World);
+    return Director && (Director->BlockedAutosave != EExpeditionAutosave::None || Director->IsHostReturningToCamp());
+}
+
 // 结合玩家身份、存活状态和地图就绪阶段判断操作资格。
 bool ADungeonRunDirector::CanPlayerAct(const ADungeonRunController* PC) const
 {
     auto* G = GetGeneration();
-    return PC && PC->GetWorld() == GetWorld() && PC->PlayerState && Living(PC->GetPawn()) &&
-           PC->GetPawn()->IsA<ADungeonPlayerCharacter>() && G && G->CanLocalPlayerMove() &&
+    // 拒写期间阻止拾取、整理、换装、房间交互和技能输入改动已经固定的安全点。
+    return BlockedAutosave == EExpeditionAutosave::None && !IsHostReturningToCamp() &&
+           (!ExpeditionId.IsValid() || bExpeditionPartyReady) && PC && PC->GetWorld() == GetWorld() &&
+           PC->PlayerState && Living(PC->GetPawn()) && PC->GetPawn()->IsA<ADungeonPlayerCharacter>() && G &&
+           G->CanLocalPlayerMove() &&
            (Phase == EDungeonRunPhase::Exploring || Phase == EDungeonRunPhase::Encounter ||
             Phase == EDungeonRunPhase::Victory);
+}
+
+bool ADungeonRunDirector::CanChangeInventory(const AActor* InventoryOwner)
+{
+    if (!IsValid(InventoryOwner) || !InventoryOwner->HasAuthority() || !InventoryOwner->GetWorld())
+    {
+        return false;
+    }
+    const UWorld* World = InventoryOwner->GetWorld();
+    const FGuid Expedition = ExpeditionDeparture::GetExpeditionId(World);
+    if (!Expedition.IsValid())
+    {
+        return true;
+    }
+    // URL 在导演构建前就可读取。恢复与真实终局之间的允许期，还必须对应同一世界、同一角色的活动账本。
+    const auto* Director = Find(World);
+    const auto* State = Cast<AMyPlayerState>(InventoryOwner);
+    const auto* PC = State ? Cast<ADungeonRunController>(State->GetPlayerController()) : nullptr;
+    if (!Director || Director->ExpeditionId != Expedition || !Director->bExpeditionPartyReady ||
+        !PC || PC->GetPlayerState<AMyPlayerState>() != State || !Director->CanPlayerAct(PC))
+    {
+        return false;
+    }
+    const auto* Game = Director->GetGameInstance();
+    const auto* Session = Game ? Game->GetSubsystem<UExpeditionSessionSubsystem>() : nullptr;
+    const auto* Journal = Session ? Session->Current() : nullptr;
+    return Journal && Journal->Expedition == Expedition && Journal->Outcome == EExpeditionOutcome::Active &&
+           !Journal->DestinationFloor && Session->FindMember(PC->GetExpeditionCharacterId());
 }
 // 推进服务器逻辑并采样性能，本地生成就绪后才创建和更新遭遇表现。
 void ADungeonRunDirector::Tick(float DeltaSeconds)
@@ -163,6 +264,10 @@ void ADungeonRunDirector::Tick(float DeltaSeconds)
     Super::Tick(DeltaSeconds);
     if (!Generation)
         Generation = GetGeneration();
+    if (Generation && Generation->EncounterOverride)
+    {
+        Profile = Generation->EncounterOverride;
+    }
     if (HasAuthority())
     {
         DrainPoolReturns();
@@ -199,6 +304,22 @@ bool ADungeonRunDirector::PrepareEnemyAssets()
         TArray<FSoftObjectPath> Paths;
         Paths.AddUnique(Profile->EliteClass.ToSoftObjectPath());
         Paths.AddUnique(Profile->BossClass.ToSoftObjectPath());
+        if (Generation->Manifest.ExpeditionFloor > 0)
+        {
+            const auto Guardian = SelectGuardian(Generation->Manifest, *Profile);
+            if (Guardian.Class.IsNull() || !FMath::IsFinite(Guardian.HealthScale) || Guardian.HealthScale <= 0 ||
+                Guardian.Guards < 0 || Guardian.Guards > 6)
+            {
+                FailRun(TEXT("本层缺少可用的守关遭遇配置。"));
+                return false;
+            }
+            if (!Generation->Manifest.Content.ValidateFormations(*Profile, RosterError))
+            {
+                FailRun(RosterError);
+                return false;
+            }
+            Paths.AddUnique(Guardian.Class.ToSoftObjectPath());
+        }
         if (!Profile->NormalClass.IsNull())
             Paths.AddUnique(Profile->NormalClass.ToSoftObjectPath());
         for (const auto& Entry : Profile->NormalRoster)
@@ -229,6 +350,15 @@ bool ADungeonRunDirector::PrepareEnemyAssets()
     {
         FailRun(TEXT("EnemyAssetLoadFailed"));
         return false;
+    }
+    if (Generation->Manifest.ExpeditionFloor > 0)
+    {
+        UClass* Guardian = SelectGuardian(Generation->Manifest, *Profile).Class.Get();
+        if (!Guardian || Guardian->HasAnyClassFlags(CLASS_Abstract) || !Guardian->IsChildOf(AEnemyCharacter::StaticClass()))
+        {
+            FailRun(TEXT("本层守关敌人加载失败，无法开始远征。"));
+            return false;
+        }
     }
     for (const auto& Entry : Profile->NormalRoster)
         if (!Entry.EnemyClass.Get() || Entry.EnemyClass->HasAnyClassFlags(CLASS_Abstract) ||
@@ -283,7 +413,26 @@ bool ADungeonRunDirector::InitializeRun()
         FailRun(Model.Error);
         return false;
     }
+    // 复用支路模板的几何和门，只替换服务角色。后续宝箱清单、可见标识和安全点都以此模型为准。
+    const auto& FloorEvent = Generation->Manifest.FloorEvent;
+    if (!FloorEvent.RoomId.IsNone())
+    {
+        auto* Board = Model.Rooms.FindByPredicate([&FloorEvent](const FDungeonRoomProgress& Room)
+        {
+            return Room.RoomId == FloorEvent.RoomId;
+        });
+        if (!Board || Board->Role != EDungeonRoomRole::Treasure)
+        {
+            FailRun(TEXT("InvalidEventRoomPlacement"));
+            return false;
+        }
+        Board->Role = EDungeonRoomRole::Event;
+    }
     RunId = Generation->Manifest.GenerationId;
+    if (!OpenExpedition())
+    {
+        return false;
+    }
     Economy = NewObject<UDungeonRunEconomy>(this);
     Mass = GetWorld()->GetSubsystem<UPureMassSubsystem>();
     if (!Mass || !Economy->Initialize(RunId))
@@ -331,21 +480,45 @@ bool ADungeonRunDirector::InitializeRun()
     UpdatePlayerViews();
     return true;
 }
-// 等待资源和地图就绪，检查团灭与边界，推进波次并按预算消费生成队列。
+// 等待资源和地图就绪，检查团灭与边界，推进波次并安排帧内出怪。
 void ADungeonRunDirector::TickAuthority()
 {
-    if (Phase == EDungeonRunPhase::Failed || Phase == EDungeonRunPhase::Finished || !Generation)
+    // 客人先离开，房主随后旅行。这段时间的连接名单不能用于团灭、清场或安全点提交。
+    if (Phase == EDungeonRunPhase::Failed || Phase == EDungeonRunPhase::Finished || !Generation ||
+        IsHostReturningToCamp())
+    {
         return;
+    }
     if (Generation->Phase == EDungeonGenerationPhase::Failed)
     {
         FailRun(Generation->FailureReason);
+        return;
+    }
+    if (Phase == EDungeonRunPhase::Loading && !Generation->Manifest.GenerationId.IsValid())
+    {
         return;
     }
     if (Phase == EDungeonRunPhase::Loading && !PrepareEnemyAssets())
         return;
     if (Phase == EDungeonRunPhase::Loading && (Generation->Phase != EDungeonGenerationPhase::Ready || !InitializeRun()))
         return;
+    if (ExpeditionId.IsValid() && !bExpeditionPartyReady && !PrepareExpeditionParty())
+    {
+        return;
+    }
     EnforceBoundaries();
+    UpdateExitVotes();
+    if (Phase == EDungeonRunPhase::Failed)
+    {
+        return;
+    }
+    // 掉线检测和过期表决仍在运行。只有房主明确请求时才写盘，不能在每帧重试。
+    const int32 SavedEncounter =
+        BlockedAutosave == EExpeditionAutosave::BeforeEncounter ? Model.GatheringRoom : INDEX_NONE;
+    if (BlockedAutosave != EExpeditionAutosave::None && !RetryBlockedAutosave())
+    {
+        return;
+    }
     TArray<int32> PlayerRooms;
     TArray<bool> Safe;
     int32 Players = 0;
@@ -375,7 +548,10 @@ void ADungeonRunDirector::TickAuthority()
     {
         const int32 Ready = Model.Observe(PlayerRooms, Safe);
         if (Ready != INDEX_NONE)
-            StartEncounter(Ready);
+        {
+            // 重新判断所有玩家都在同一安全区域。仅本帧、本房间可以复用刚补交的开战前存档。
+            StartEncounter(Ready, Ready == SavedEncounter);
+        }
     }
     else
     {
@@ -393,9 +569,21 @@ void ADungeonRunDirector::TickAuthority()
         if (Model.Encounter.IsClear())
             CompleteEncounter();
     }
-    PumpSpawnQueue();
     if (Phase == EDungeonRunPhase::Failed)
+    {
         return;
+    }
+    if (SpawnQueue.IsEmpty())
+    {
+        LastSpawnCount = 0;
+        LastSpawnMs = 0;
+    }
+    else if (!SpawnPumpTimer.IsValid())
+    {
+        // 服务器普通 Actor Tick 与 Mass 处理可能并行。世界定时器在 PostPhysics 完成后、
+        // Mass 的 FrameEnd 阶段开始前运行，允许同步创建实体，同时保留原有顺序和每帧预算。
+        SpawnPumpTimer = GetWorldTimerManager().SetTimerForNextTick(this, &ThisClass::PumpSpawnQueue);
+    }
     SynchronizeState();
     if (GetWorld()->GetTimeSeconds() >= NextViewsAt)
     {
@@ -460,8 +648,18 @@ bool ADungeonRunDirector::FindSpawnPosition(float Radius, float HalfHeight, FVec
     return false;
 }
 // 初始化房间遭遇和随机数量，设置边界、关闭通道并提交首波。
-void ADungeonRunDirector::StartEncounter(int32 Room)
+void ADungeonRunDirector::StartEncounter(int32 Room, bool bAlreadySaved)
 {
+    // 房间已就绪但尚未锁门、生成敌人。把成员最近的拾取、整理、换装与资源变化一起提交。
+    FText Error;
+    if (!bAlreadySaved && !SaveBeforeCamp(Error, EExpeditionAutosave::BeforeEncounter))
+    {
+        if (BlockedAutosave == EExpeditionAutosave::None)
+        {
+            FailRun(Error.ToString());
+        }
+        return;
+    }
     if (!Model.BeginEncounter(Room, Model.Rooms[Room].Role == EDungeonRoomRole::Combat ? 2 : 1))
     {
         FailRun(TEXT("EncounterStartRejected"));
@@ -493,8 +691,9 @@ bool ADungeonRunDirector::SpawnWave()
     }
     const auto RoomRole = Model.Rooms[Model.ActiveRoom].Role;
     const int32 Wave = Model.Encounter.Wave;
-    // 地图可复用同一个楼层种子，局号让词缀仍在每次进入时重新抽取。
-    const int32 EliteSeed = static_cast<int32>(HashCombineFast(uint32(Generation->Seed), GetTypeHash(RunId)));
+    // 新配方按永久远征号抽词缀，安全点读回后重打同一批怪；旧地图沿用本次装配编号。
+    const FGuid& AffixRun = Generation->Manifest.Content.Version >= 2 ? ExpeditionId : RunId;
+    const int32 EliteSeed = static_cast<int32>(HashCombineFast(uint32(Generation->Seed), GetTypeHash(AffixRun)));
     const auto Affix = Profile->RollEliteAffix(EliteSeed, Model.ActiveRoom, RoomRole, Wave);
     bool Success = false;
     if (RoomRole == EDungeonRoomRole::Combat)
@@ -513,8 +712,9 @@ bool ADungeonRunDirector::SpawnWave()
     }
     else if (RoomRole == EDungeonRoomRole::Boss)
     {
-        Success = QueueActorTarget(Profile->BossClass.Get(), Profile->BossHealth, true, true) &&
-                  SpawnActorGroup(2, true) && SpawnActorGroup(2, false);
+        const auto Guardian = SelectGuardian(Generation->Manifest, *Profile);
+        Success = QueueActorTarget(Guardian.Class.Get(), Profile->BossHealth * Guardian.HealthScale, true, true) &&
+                  (Guardian.Guards == 0 || SpawnActorGroup(Guardian.Guards, true)) && SpawnActorGroup(2, false);
     }
     if (Success)
     {
@@ -552,14 +752,38 @@ bool ADungeonRunDirector::SpawnActorGroup(int32 Count, bool bRequired)
                 return false;
         return true;
     }
-    const auto Composition =
-        Profile->BuildNormalComposition(Generation->Seed, Model.ActiveRoom, NormalGroupSequence++, Count);
+    const auto& Manifest = Generation->Manifest;
+    const auto* Formation = Manifest.Content.FindFormation(Manifest.Layout, Model.ActiveRoom);
+    TArray<int32> Composition;
+    if (Formation)
+    {
+        // 名单只决定本波使用哪条原有配置；池资格、属性基线、AI 和预警仍由该普通怪条目负责。
+        const auto& Slots = Model.Encounter.Wave == 1 ? Formation->Opening : Formation->Reinforcements;
+        for (int32 Index = 0; Index < Count; ++Index)
+        {
+            const FName Id = Slots[Index % Slots.Num()];
+            const int32 RosterIndex = Profile->NormalRoster.IndexOfByPredicate([Id](const FDungeonNormalEnemy& Entry)
+            {
+                return Entry.Id == Id;
+            });
+            if (RosterIndex == INDEX_NONE)
+            {
+                return false;
+            }
+            Composition.Add(RosterIndex);
+        }
+    }
+    else
+    {
+        Composition = Profile->BuildNormalComposition(Generation->Seed, Model.ActiveRoom, NormalGroupSequence++, Count);
+    }
     if (Composition.Num() != Count)
         return false;
     for (int32 Index : Composition)
     {
         const auto& Entry = Profile->NormalRoster[Index];
-        if (!QueueActorTarget(Entry.EnemyClass.Get(), Entry.Health, bRequired, false, Entry.bPoolEligible))
+        const float Health = Entry.Health * (Formation ? Formation->NormalHealthScale : 1.f);
+        if (!QueueActorTarget(Entry.EnemyClass.Get(), Health, bRequired, false, Entry.bPoolEligible))
             return false;
     }
     return true;
@@ -576,9 +800,15 @@ bool ADungeonRunDirector::QueueActorTarget(TSubclassOf<AEnemyCharacter> Class, f
     SpawnQueue.Add({Class, Health, bRequired, bIsBoss, Id, RunId, Model.ActiveRoom, bPoolEligible, false, EliteAffix});
     return true;
 }
-// 按数量及耗时预算生成目标，拒绝旧局请求并跳过首领死亡后的可选目标。
+// 定时器每次只消费一帧的预算。拒绝旧局请求并跳过首领死亡后的可选目标。
 void ADungeonRunDirector::PumpSpawnQueue()
 {
+    SpawnPumpTimer.Invalidate();
+    // 确认回营前安排的定时器可能仍会触发。剩余请求由旧世界的 EndPlay 清理。
+    if (!HasAuthority() || Phase != EDungeonRunPhase::Encounter || IsHostReturningToCamp())
+    {
+        return;
+    }
     LastSpawnCount = 0;
     LastSpawnMs = 0;
     const double Start = FPlatformTime::Seconds();
@@ -620,6 +850,13 @@ void ADungeonRunDirector::PumpSpawnQueue()
         }
         if (!Spawned)
         {
+            const UObject* SpawnType = Job.IsMass
+                ? static_cast<const UObject*>(Profile->MonsterType.Get())
+                : Job.Class.Get();
+            UE_LOG(LogTemp, Warning,
+                   TEXT("Dungeon spawn failed for %s in %s. Seed=%d type=%s actors=%d mass=%d queued=%d."),
+                   *Job.Id.ToString(), *Model.Rooms[Job.Room].RoomId.ToString(), Generation->Seed,
+                   *GetPathNameSafe(SpawnType), ActorTargets.Num(), MassTargets.Num(), SpawnQueue.Num());
             FailRun(TEXT("EnemySpawnFailed"));
             return;
         }
@@ -729,6 +966,12 @@ bool ADungeonRunDirector::SpawnActorTarget(TSubclassOf<AEnemyCharacter> Class, f
     if (bIsBoss)
     {
         Boss = Enemy;
+        // 先完成原授予、生命倍率和遭遇登记。普通精英即使使用同一蓝图，也不获得关底轮换。
+        if (ExpeditionId.IsValid() && (Enemy->IsA<AStoneGolemCharacter>() || Enemy->IsA<AGruxEnemyCharacter>()) &&
+            !UBossPatternDirectorComponent::Install(*this))
+        {
+            return false;
+        }
         NextBossPulse = GetWorld()->GetTimeSeconds() + 4;
     }
     return true;
@@ -839,7 +1082,7 @@ void ADungeonRunDirector::OnActorDestroyed(AActor* Actor)
         Model.Encounter.ResolveTarget(Key, EDungeonTargetResolution::Unexpected);
     }
 }
-// 处理首领死亡后的可选目标回收，再推进旧版召唤与预警后伤害。
+// 先回收首领死亡后的可选目标，再推进正式关底的 GA 轮换或旧版召唤与脉冲。
 void ADungeonRunDirector::UpdateBoss()
 {
     if (!Boss)
@@ -859,10 +1102,16 @@ void ADungeonRunDirector::UpdateBoss()
             }
         return;
     }
-    // Grux owns its complete warned GAS moveset. Keep the encounter/death cleanup
-    // above, but do not layer the legacy pulse or half-health summon on that moveset.
-    if (Boss->IsA<AGruxEnemyCharacter>())
+    // 正式守关者的远距离选招与近战行为树共用同一组件。不能叠加旧版脉冲和半血召唤。
+    if (ExpeditionId.IsValid() && (Boss->IsA<AGruxEnemyCharacter>() || Boss->IsA<AStoneGolemCharacter>()))
+    {
+        UBossPatternDirectorComponent::TrySelect(*CastChecked<ATelegraphedEnemyCharacter>(Boss));
         return;
+    }
+    if (Boss->IsA<AGruxEnemyCharacter>())
+    {
+        return;
+    }
     auto* ASC = Boss->GetAbilitySystemComponent();
     if (!ASC)
         return;
@@ -891,14 +1140,33 @@ void ADungeonRunDirector::UpdateBoss()
     {
         bPulseWarning = false;
         NextBossPulse = Now + 4;
+        FAbilitySourceToken PulseSource;
+        FString CaptureError;
+        const bool bHasSource = AbilityExecutionIdentity::CaptureSource(Boss, PulseSource, CaptureError);
+        const FGuid PulseId = FGuid::NewGuid();
+        const double RadiusSquared = FMath::Square(Profile->BossPulseRadius);
+        if (bHasSource)
+        {
+            // 实际生效帧才检查翻滚的起始见证点。采用下方原伤害的平面圆，不把红圈显示当作命中。
+            UPerfectDodgeComponent::ObserveActorAttack(PulseSource, PulseId, Boss->GetActorLocation(),
+                [this, RadiusSquared](const FVector& Center, float, float)
+                {
+                    return FVector::DistSquared2D(Center, PulseCenter) <= RadiusSquared;
+                });
+        }
         for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
             if (APawn* Pawn = It->Get()->GetPawn();
                 AllowsCombat(Boss, Pawn) && FVector::DistSquared2D(Pawn->GetActorLocation(), PulseCenter) <=
-                                                FMath::Square(Profile->BossPulseRadius))
+                                                RadiusSquared &&
+                (!bHasSource || !UPerfectDodgeComponent::TryDodgeActorHit(Pawn, PulseSource, PulseId)))
                 if (auto* TargetASC = UAbilitySystemBlueprintLibrary::GetAbilitySystemComponent(Pawn))
                 {
                     auto Context = ASC->MakeEffectContext();
                     Context.AddSourceObject(Boss);
+                    if (auto* HitContext = FMyGameplayEffectContext::GetMutable(Context))
+                    {
+                        HitContext->bExpeditionGuardianPulse = true;
+                    }
                     auto Spec = ASC->MakeOutgoingSpec(UPureMassIncomingDamageEffect::StaticClass(), 1, Context);
                     if (Spec.IsValid())
                     {
@@ -925,6 +1193,13 @@ void ADungeonRunDirector::CompleteEncounter()
     if (Room == INDEX_NONE)
         return;
     const auto RoomRole = Model.Rooms[Room].Role;
+    const bool bAugmentRoom = RoomRole == EDungeonRoomRole::Combat || RoomRole == EDungeonRoomRole::Elite;
+    const auto IsClearedCombatRoom = [](const FDungeonRoomProgress& Progress)
+    {
+        return Progress.Phase == EDungeonRoomPhase::Cleared &&
+               (Progress.Role == EDungeonRoomRole::Combat || Progress.Role == EDungeonRoomRole::Elite);
+    };
+    const int32 ClearedCombatRooms = bAugmentRoom ? static_cast<int32>(Algo::CountIf(Model.Rooms, IsClearedCombatRoom)) : 0;
     // FinishEncounter 只成功一次，子系统另以 RunId/RoomId 去重；共享地面物品不按玩家重复发放。
     if (auto* Loot = GetWorld()->GetSubsystem<USharedLootSubsystem>())
     {
@@ -933,11 +1208,37 @@ void ADungeonRunDirector::CompleteEncounter()
     const int32 Coins = RoomRole == EDungeonRoomRole::Boss    ? Profile->BossCoins
                         : RoomRole == EDungeonRoomRole::Elite ? Profile->EliteCoins
                                                               : Profile->CombatCoins;
+    const auto& Manifest = Generation->Manifest;
+    const auto* Formation = Manifest.Content.FindFormation(Manifest.Layout, Room);
     for (FConstPlayerControllerIterator It = GetWorld()->GetPlayerControllerIterator(); It; ++It)
         if (auto* PC = Cast<ADungeonRunController>(It->Get()))
         {
             if (auto* PS = PC->GetPlayerState<AMyPlayerState>())
-                Economy->CreditClear(PS->GetPlayerId(), Model.Rooms[Room].RoomId, Coins);
+            {
+                const FName RoomId = Model.Rooms[Room].RoomId;
+                // 同房的倒地队友也参加了这次战斗；旁观者和不在房内的角色不获得个人收据。
+                const APawn* Participant = PC->GetPawn();
+                const bool bInEncounter = !PS->IsOnlyASpectator() && IsValid(Participant) &&
+                                          Participant->GetController() == PC && GetRoomIndex(Participant->GetActorLocation()) == Room;
+                // 与精英球使用相同的同房资格，先登记再保存全队安全点。金币是否封顶不影响委托。
+                if (ExpeditionId.IsValid() && PC->GetExpeditionCharacterId().IsValid())
+                {
+                    PC->ExpeditionQuests.RecordClear(ExpeditionFloor, RoomId, RoomRole, bInEncounter);
+                }
+                if (RoomRole == EDungeonRoomRole::Elite && bInEncounter)
+                {
+                    PC->AwardEliteOrb(RunId, RoomId);
+                }
+                const int32 Bonus = bAugmentRoom ? PC->HandleAugmentRoomClear(RunId, RoomId, ClearedCombatRooms) : 0;
+                // 奖金和原金币共用一张房间收据，避免重试时分开结算。
+                const int32 Bounty = Formation && bInEncounter ? Formation->BountyCoins : 0;
+                const int32 ClearCoins = FMath::Min<int64>(static_cast<int64>(Coins) + Bounty, MAX_int32);
+                const int32 AwardedBonus = ClearCoins <= MAX_int32 - Bonus ? Bonus : 0;
+                if (Economy->CreditClear(PS->GetPlayerId(), RoomId, ClearCoins + AwardedBonus))
+                {
+                    PC->ConfirmAugmentCoins(AwardedBonus);
+                }
+            }
             if (auto* Pawn = Cast<ADungeonPlayerCharacter>(PC->GetPawn()); Pawn && Pawn->IsDungeonDowned())
             {
                 FVector P;
@@ -960,6 +1261,19 @@ void ADungeonRunDirector::CompleteEncounter()
             return R.Role == EDungeonRoomRole::Boss && R.Phase == EDungeonRoomPhase::Cleared;
         });
     Phase = Won ? EDungeonRunPhase::Victory : EDungeonRunPhase::Exploring;
+    if (CartographerRoom == INDEX_NONE && RoomRole == EDungeonRoomRole::Combat)
+    {
+        CartographerRoom = Room;
+    }
+    FText SaveError;
+    if (!SaveExpeditionAt(Model.Rooms[Room].RoomId, SaveError, EExpeditionAutosave::RoomCleared))
+    {
+        if (BlockedAutosave == EExpeditionAutosave::None)
+        {
+            FailRun(SaveError.ToString());
+        }
+        return;
+    }
     SynchronizeState();
     UpdatePlayerViews();
     ForceNetUpdate();
@@ -967,6 +1281,7 @@ void ADungeonRunDirector::CompleteEncounter()
 // 清空待生成请求并抑制清理回调结算，回收敌人及销毁旧遭遇效果。
 void ADungeonRunDirector::CleanupEncounter()
 {
+    GetWorldTimerManager().ClearTimer(SpawnPumpTimer);
     ProtectiveElite.Reset();
     SpawnQueue.Reset();
     TGuardValue<bool> Guard(bCleaningUp, true);
@@ -1001,6 +1316,12 @@ void ADungeonRunDirector::FailRun(const FString& Reason)
     if (!HasAuthority() || Phase == EDungeonRunPhase::Failed)
         return;
     FailureReason = Reason.IsEmpty() ? TEXT("RunFailed") : Reason;
+    ResetBlockedAutosave();
+    FText SettlementError;
+    if (Reason == TEXT("AllPlayersDown") && !SettleExpedition(EExpeditionOutcome::Defeated, SettlementError))
+    {
+        FailureReason = SettlementError.ToString();
+    }
     Model.Fail(FailureReason);
     Phase = EDungeonRunPhase::Failed;
     if (Mass && Model.Rooms.IsValidIndex(Model.ActiveRoom))
@@ -1016,7 +1337,15 @@ void ADungeonRunDirector::NotifyPlayerDown(ADungeonPlayerCharacter* Player)
 {
     // Death delegates may execute during Mass/GAS processing: progression stays in Tick.
     if (HasAuthority() && Player && Player->GetWorld() == GetWorld())
+    {
+        if (auto* Controller = Cast<ADungeonRunController>(Player->GetController()))
+        {
+            // 同一个 Pawn 可能在本帧清场后复活，先撤回旧生命的提示。
+            Controller->RunView.PerfectDodgeNoticeUntil = 0.0;
+        }
+        DungeonDownCause::Record(*this, *Player, TEXT("此次倒地没有可识别的致命命中"));
         NextViewsAt = 0;
+    }
 }
 // 记录技能实体出生房间，供越界检测与清场销毁。
 void ADungeonRunDirector::TrackEffect(AActor* Actor)
@@ -1078,6 +1407,7 @@ void ADungeonRunDirector::EnforceBoundaries()
 // 退出时释放本对象持有的资源与状态，并调用父类结束生命周期。
 void ADungeonRunDirector::EndPlay(EEndPlayReason::Type Reason)
 {
+    ResetBlockedAutosave();
     ExportPerformanceReport();
     if (EnemyLoadHandle.IsValid())
     {
@@ -1112,6 +1442,16 @@ void ADungeonRunDirector::EndPlay(EEndPlayReason::Type Reason)
         if (IsValid(C))
             C->DestroyComponent();
     Markers.Reset();
+    if (CartographerVisual)
+    {
+        CartographerVisual->DestroyComponent();
+        CartographerVisual = nullptr;
+    }
+    if (ResidentVisual)
+    {
+        ResidentVisual->DestroyComponent();
+        ResidentVisual = nullptr;
+    }
     if (PulseMesh)
         PulseMesh->DestroyComponent();
     PulseMesh = nullptr;

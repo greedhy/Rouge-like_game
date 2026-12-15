@@ -31,6 +31,7 @@
 #include "Subsystems/EditorActorSubsystem.h"
 // Round 8 fix: only need UObjectHash + Package (UMetaData not needed when we use IsAsset filter)
 #include "UObject/UObjectHash.h"
+#include "SololmcpEngineCompat.h"
 #include "UObject/Package.h"
 #include "Subsystems/EditorAssetSubsystem.h"
 #include "LevelEditorSubsystem.h"
@@ -349,7 +350,7 @@ namespace UE::SOMOLMCP
 					{
 						Inner = It;
 					}
-				}, /*bIncludeNestedObjects=*/false);
+				}, SOMOLMCP_DIRECT_OBJECTS);
 				if (Inner) { return Inner; }
 			}
 			return Found;
@@ -538,7 +539,7 @@ namespace UE::SOMOLMCP
 					{
 						ExistingAsset = Inner;
 					}
-				}, /*bIncludeNestedObjects*/ false);
+				}, SOMOLMCP_DIRECT_OBJECTS);
 				if (ExistingAsset && ExistingAsset->GetClass() != AssetClass)
 				{
 					OutError = FString::Printf(
@@ -739,7 +740,7 @@ namespace UE::SOMOLMCP
 						{
 							Inner = It;
 						}
-					}, /*bIncludeNestedObjects=*/false);
+					}, SOMOLMCP_DIRECT_OBJECTS);
 					if (Inner)
 					{
 						return Inner;
@@ -951,7 +952,7 @@ namespace UE::SOMOLMCP
 					{
 						bHasRealAsset = true;
 					}
-				}, /*bIncludeNestedObjects*/ false);
+				}, SOMOLMCP_DIRECT_OBJECTS);
 				if (bHasRealAsset)
 				{
 					return true;

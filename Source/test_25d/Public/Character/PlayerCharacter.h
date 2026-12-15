@@ -12,6 +12,7 @@ class USpringArmComponent;
 
 class UCameraComponent;
 class UNiagaraComponent;
+class UNiagaraSystem;
 class UBackpackComponent;
 class ULoadScreenSaveGame;
 
@@ -22,6 +23,9 @@ class TEST_25D_API APlayerCharacter : public ABaseCharacter, public IPlayerInter
 public:
     // 创建俯视相机和升级特效，并配置平面移动。
     APlayerCharacter();
+    /** 权威翻滚窗口确认后，在相关连接的同一角色上播放短时表现。无伤害、位移或时间缩放。 */
+    UFUNCTION(NetMulticast, Unreliable)
+    void MulticastDodgeFeedback(UNiagaraSystem* Effect, float Seconds);
     // 在蓝图默认值应用后启用胶囊重叠，使交互范围独立于外观物理资产。
     virtual void PostInitializeComponents() override;
 
@@ -73,7 +77,7 @@ public:
 
     // combat interface
     // 读取玩家状态等级。
-    virtual int32 GetPlayerLevel_Implementation();
+    virtual int32 GetPlayerLevel_Implementation() override;
     // 执行基础死亡表现，延迟通知游戏模式并分离相机。
     virtual void Die(const FVector& DeathImpulse) override;
 
@@ -88,13 +92,16 @@ public:
     // 依据复制燃烧状态启停燃烧特效。
     virtual void OnRep_Burned() override;
     // 优先读取旅行进度，否则读取存档；恢复技能与基础属性，再对账装备并恢复旅行资源。
-    void LoadProgress();
+    void LoadProgress(ULoadScreenSaveGame* ExpeditionBuild = nullptr);
+    /** 对同一化身只初始化一次正式远征成长。重新装配的安全点会在其上恢复局内数值。 */
+    bool ApplyExpeditionBuild(ULoadScreenSaveGame& Build, FGuid CharacterId);
 
 protected:
     // 以玩家状态为所有者、角色为化身绑定能力系统，刷新装备外观并初始化界面。
     virtual void InitAbilityActorInfo() override;
 
 private:
+    FGuid AppliedExpeditionCharacter;
     UPROPERTY(VisibleAnywhere)
     TObjectPtr<USpringArmComponent> CameraBoom;
 

@@ -1,4 +1,4 @@
-// Fill out your copyright notice in the Description page of Project Settings.
+// 主要调用链：菜单通过 GameMode 创建/读取角色槽；登录、检查点和地图旅行经 GameMode 恢复或保存玩家进度。
 
 #include "Game/MyGameModeBase.h"
 
@@ -9,7 +9,15 @@
 #include "EngineUtils.h"
 #include "test_25d/MyLogChannels.h"
 #include "Game/MyGameInstance.h"
+#include "Game/JsonSaveCodec.h"
 #include "Game/LoadScreenSaveGame.h"
+#include "Game/VerifiedLocalSave.h"
+#include "Game/CharacterInventoryStore.h"
+#include "Player/MyPlayerController.h"
+#include "Roguelike/ExpeditionDeparture.h"
+#include "Roguelike/ExpeditionRecovery.h"
+#include "Backpack/InventorySaveLock.h"
+#include "Interface/PlayerInterface.h"
 #include "GameFramework/PlayerStart.h"
 #include "Interface/SaveInterface.h"
 #include "Kismet/GameplayStatics.h"
@@ -35,6 +43,37 @@ AMyGameModeBase::AMyGameModeBase() : BackpackPersistenceProvider(MakeUnique<FSer
 
 namespace
 {
+    /** 正式选档在读取时绑定代次和角色。直接 PIE 或旧开发地图仍使用其原有存储入口。 */
+    bool CommitLocalProgress(const UMyGameInstance& Game, ULoadScreenSaveGame& Progress,
+                             const TArray<uint8>& PreviousBytes)
+    {
+        if (!Game.SelectedCharacterId.IsValid())
+        {
+            return FVerifiedLocalSave::SaveGameToSlot(&Progress, Game.LoadSlotName, Game.LoadSlotIndex);
+        }
+        if (PreviousBytes.IsEmpty() || Progress.CharacterId != Game.SelectedCharacterId)
+        {
+            return false;
+        }
+        TArray<uint8> NewBytes;
+        FText Error;
+        FSystemWideCriticalSection Guard(InventorySaveLock::CharacterInventory(Game.SelectedCharacterId));
+        if (!Guard.IsValid() || !FExpeditionRecovery::IsCharacterFree(Game.SelectedCharacterId, Error))
+        {
+            return false;
+        }
+        if (!FJsonSaveCodec::Encode(Progress, NewBytes, Error))
+        {
+            return false;
+        }
+        if (!FVerifiedLocalSave::WriteJson(Game.LoadSlotName, Game.LoadSlotIndex, NewBytes, &PreviousBytes, Error))
+        {
+            UE_LOG(LogMyChannel, Warning, TEXT("Character checkpoint: %s"), *Error.ToString());
+            return false;
+        }
+        return true;
+    }
+
     // Existing character presets supply pawn, HUD and ability catalog independently of world rules.
     const AMyGameModeBase* GetProfessionPreset(const AMyPlayerState* State, const UClass* ModePawn)
     {
@@ -84,6 +123,95 @@ UAbilityInfo* AMyGameModeBase::GetAbilityInfoForActor(const AActor* Actor) const
     return Preset ? Preset->AbilityInfo.Get() : AbilityInfo.Get();
 }
 
+bool AMyGameModeBase::UsesCharacterInventory(APlayerController* Controller) const
+{
+    if (ExpeditionDeparture::GetExpeditionId(GetWorld()).IsValid())
+    {
+        return true;
+    }
+    const auto* Game = GetGameInstance<UMyGameInstance>();
+    return Controller && Controller->IsLocalPlayerController() && Game && Game->SelectedCharacterId.IsValid() &&
+           Controller->IsA<AMyPlayerController>();
+}
+
+void AMyGameModeBase::AttachLocalInventory(APlayerController* Controller)
+{
+    if (!Controller || !Controller->IsLocalPlayerController() || ExpeditionDeparture::GetExpeditionId(GetWorld()).IsValid())
+    {
+        return;
+    }
+    auto* State = Controller->GetPlayerState<AMyPlayerState>();
+    auto* Game = GetGameInstance<UMyGameInstance>();
+    if (!State || !Game || LocalInventoryOwner.Get() == State)
+    {
+        return;
+    }
+    ReleaseLocalInventory();
+    FBackpackSnapshot Snapshot;
+    int64 Generation = 0;
+    FText Error;
+    if (!FCharacterInventoryStore::Load(*Game, Snapshot, Generation, Error) ||
+        (Generation > 0 && !State->ImportBackpackSnapshot(Snapshot)))
+    {
+        // 尚未成功恢复时不绑定写入委托，避免退出或拾取一次物品就用空背包覆盖原档。
+        const FString Message = Error.IsEmpty() ? TEXT("角色背包装备与当前物品配置不兼容。") : Error.ToString();
+        Controller->ClientMessage(Message);
+        UE_LOG(LogMyChannel, Warning, TEXT("Character inventory: %s"), *Message);
+        return;
+    }
+    LocalInventoryOwner = State;
+    LocalInventoryCharacter = Game->SelectedCharacterId;
+    LocalInventoryGeneration = Generation;
+    LocalInventoryChanged = State->GetBackpackComponent()->OnBackpackStateChanged.AddUObject(
+        this, &ThisClass::OnLocalInventoryChanged);
+}
+
+void AMyGameModeBase::OnLocalInventoryChanged()
+{
+    auto* State = LocalInventoryOwner.Get();
+    auto* Game = GetGameInstance<UMyGameInstance>();
+    if (!State || !Game || LocalInventoryCharacter != Game->SelectedCharacterId)
+    {
+        return;
+    }
+    bLocalInventoryDirty = true;
+    FText Error;
+    int64 NextGeneration = 0;
+    if (FCharacterInventoryStore::Save(*Game, State->ExportBackpackSnapshot(), LocalInventoryGeneration, NextGeneration, Error))
+    {
+        LocalInventoryGeneration = NextGeneration;
+        bLocalInventoryDirty = false;
+        return;
+    }
+    UE_LOG(LogMyChannel, Warning, TEXT("Character inventory: %s"), *Error.ToString());
+    if (auto* Controller = State->GetPlayerController())
+    {
+        Controller->ClientMessage(Error.ToString());
+    }
+}
+
+void AMyGameModeBase::ReleaseLocalInventory()
+{
+    if (auto* State = LocalInventoryOwner.Get())
+    {
+        State->GetBackpackComponent()->OnBackpackStateChanged.Remove(LocalInventoryChanged);
+        if (bLocalInventoryDirty)
+        {
+            OnLocalInventoryChanged();
+        }
+    }
+    LocalInventoryOwner.Reset();
+    LocalInventoryChanged.Reset();
+    LocalInventoryCharacter.Invalidate();
+    bLocalInventoryDirty = false;
+}
+
+void AMyGameModeBase::EndPlay(EEndPlayReason::Type Reason)
+{
+    ReleaseLocalInventory();
+    Super::EndPlay(Reason);
+}
+
 void AMyGameModeBase::PostLogin(APlayerController* NewPlayer)
 {
     if (NewPlayer && NewPlayer->IsLocalController())
@@ -94,6 +222,12 @@ void AMyGameModeBase::PostLogin(APlayerController* NewPlayer)
         {
             State->Profession = GI->GetSelectedProfession();
         }
+    }
+    if (UsesCharacterInventory(NewPlayer))
+    {
+        AttachLocalInventory(NewPlayer);
+        Super::PostLogin(NewPlayer);
+        return;
     }
     FString PlayerId;
     if (!NewPlayer || !PendingLoginPlayerIds.RemoveAndCopyValue(NewPlayer, PlayerId))
@@ -116,6 +250,10 @@ void AMyGameModeBase::PreLogin(const FString& Options, const FString& Address, c
         Rooms && !Rooms->AuthorizeIncoming(Options, GetNumPlayers(), ErrorMessage))
         return;
 
+    if (ExpeditionDeparture::GetExpeditionId(GetWorld()).IsValid())
+    {
+        return;
+    }
     FString PlayerId;
     if (!ResolveStablePlayerIdForLogin(Options, UniqueId, PlayerId))
     {
@@ -151,6 +289,10 @@ APlayerController* AMyGameModeBase::Login(UPlayer* NewPlayer, ENetRole InRemoteR
 void AMyGameModeBase::Logout(AController* Exiting)
 {
     AMyPlayerState* PlayerState = Exiting ? Exiting->GetPlayerState<AMyPlayerState>() : nullptr;
+    if (PlayerState && LocalInventoryOwner.Get() == PlayerState)
+    {
+        ReleaseLocalInventory();
+    }
     FString PlayerId;
     if (TryGetStablePlayerId(PlayerState, PlayerId))
     {
@@ -191,6 +333,11 @@ void AMyGameModeBase::HandleSeamlessTravelPlayer(AController*& C)
     // Remote clients may finish loading after PostSeamlessTravel has returned.
     if (C)
     {
+        if (auto* PC = Cast<APlayerController>(C); UsesCharacterInventory(PC))
+        {
+            AttachLocalInventory(PC);
+            return;
+        }
         AMyPlayerState* State = C->GetPlayerState<AMyPlayerState>();
         FString PlayerId;
         if (TryGetStablePlayerId(State, PlayerId))
@@ -290,6 +437,11 @@ void AMyGameModeBase::RestoreSeamlessBackpackSessions(const TArray<AMyPlayerStat
 {
     for (AMyPlayerState* PlayerState : PlayerStates)
     {
+        if (PlayerState && UsesCharacterInventory(PlayerState->GetPlayerController()))
+        {
+            AttachLocalInventory(PlayerState->GetPlayerController());
+            continue;
+        }
         FString PlayerId;
         if (TryGetStablePlayerId(PlayerState, PlayerId))
             RegisterBackpackSession(PlayerState, PlayerId, false);
@@ -340,10 +492,10 @@ void AMyGameModeBase::ReleaseBackpackSession(const FString& PlayerId)
         BackpackPersistenceProvider->ReleaseSessionLock(PlayerId);
 }
 
-// Create a slot once. An existing slot retains its original profession.
+// 选角确认后仅向空槽写入新角色。身份和职业随同一份存档提交，重复创建保留原角色。
 bool AMyGameModeBase::SaveSlotData(UMVVM_LoadSlot* LoadSlot, int32 SlotIndex, EPlayerProfession Profession)
 {
-    if (!LoadSlot || UGameplayStatics::DoesSaveGameExist(LoadSlot->GetLoadSlotName(), SlotIndex))
+    if (!LoadSlot || FVerifiedLocalSave::DoesSaveGameExist(LoadSlot->GetLoadSlotName(), SlotIndex))
     {
         return false;
     }
@@ -355,6 +507,8 @@ bool AMyGameModeBase::SaveSlotData(UMVVM_LoadSlot* LoadSlot, int32 SlotIndex, EP
     {
         return false;
     }
+    // 只在创建角色时分配 ID。读取空槽预览或缺少该字段的历史角色不会创建身份。
+    LoadScreenSaveGame->CharacterId = FGuid::NewGuid();
     LoadScreenSaveGame->Profession = Profession;
     LoadScreenSaveGame->PlayerName = LoadSlot->GetPlayerName();
     LoadScreenSaveGame->SaveSlotStatus = Taken;
@@ -362,15 +516,24 @@ bool AMyGameModeBase::SaveSlotData(UMVVM_LoadSlot* LoadSlot, int32 SlotIndex, EP
     LoadScreenSaveGame->MapAssetName = LoadSlot->MapAssetName;
     LoadScreenSaveGame->PlayerStartTag = LoadSlot->PlayerStartTag;
 
-    return UGameplayStatics::SaveGameToSlot(LoadScreenSaveGame, LoadSlot->GetLoadSlotName(), SlotIndex);
+#if PLATFORM_WINDOWS
+    // 新建也使用只创建语义，避免另一游戏进程在检查空槽之后先建档被覆盖。
+    TArray<uint8> Bytes;
+    FText Error;
+    return FJsonSaveCodec::Encode(*LoadScreenSaveGame, Bytes, Error) &&
+           FVerifiedLocalSave::WriteJson(LoadSlot->GetLoadSlotName(), SlotIndex, Bytes, nullptr, Error);
+#else
+    return FVerifiedLocalSave::SaveGameToSlot(LoadScreenSaveGame, LoadSlot->GetLoadSlotName(), SlotIndex);
+#endif
 }
 
+// 只有确实不存在的槽才构造空白预览。已占用槽解码失败返回空指针，让选角页显示“存档无法读取”。
 ULoadScreenSaveGame* AMyGameModeBase::GetSaveSlotData(const FString& SlotName, int32 SlotIndex) const
 {
     USaveGame* SaveGameObject = nullptr;
-    if (UGameplayStatics::DoesSaveGameExist(SlotName, SlotIndex))
+    if (FVerifiedLocalSave::DoesSaveGameExist(SlotName, SlotIndex))
     {
-        SaveGameObject = UGameplayStatics::LoadGameFromSlot(SlotName, SlotIndex);
+        SaveGameObject = FVerifiedLocalSave::LoadGameFromSlot(SlotName, SlotIndex);
     }
     else
     {
@@ -382,44 +545,124 @@ ULoadScreenSaveGame* AMyGameModeBase::GetSaveSlotData(const FString& SlotName, i
     return LoadScreenSaveGame;
 }
 
+// 显式删档时一并清理同名旧档与备份，以免下次打开菜单又读回旧角色。
 void AMyGameModeBase::DeleteSlot(const FString& SlotName, int32 SlotIndex)
 {
-    if (UGameplayStatics::DoesSaveGameExist(SlotName, SlotIndex))
+    if (FVerifiedLocalSave::DoesSaveGameExist(SlotName, SlotIndex))
     {
-        UGameplayStatics::DeleteGameInSlot(SlotName, SlotIndex);
+        const auto* Profile = Cast<ULoadScreenSaveGame>(FVerifiedLocalSave::LoadGameFromSlot(SlotName, SlotIndex));
+        FText Error;
+        if (Profile && Profile->CharacterId.IsValid())
+        {
+            FSystemWideCriticalSection Guard(InventorySaveLock::CharacterInventory(Profile->CharacterId));
+            const auto* Current =
+                Cast<ULoadScreenSaveGame>(FVerifiedLocalSave::LoadGameFromSlot(SlotName, SlotIndex));
+            if (Guard.IsValid() && Current && Current->CharacterId == Profile->CharacterId &&
+                FExpeditionRecovery::IsCharacterFree(Profile->CharacterId, Error))
+            {
+                FVerifiedLocalSave::DeleteGameInSlot(SlotName, SlotIndex);
+            }
+            else
+            {
+                UE_LOG(LogTemp, Warning, TEXT("Character slot deletion refused: %s"), *Error.ToString());
+            }
+            return;
+        }
+        FVerifiedLocalSave::DeleteGameInSlot(SlotName, SlotIndex);
     }
 }
 
-ULoadScreenSaveGame* AMyGameModeBase::RetrieveInGameSaveData()
+bool AMyGameModeBase::CanUseLocalCharacterSlot(const APawn* Character) const
 {
-    UMyGameInstance* MyGameInstance = Cast<UMyGameInstance>(GetGameInstance());
-
-    const FString InGameLoadSlotName = MyGameInstance->LoadSlotName;
-    const int32 InGameLoadSlotIndex = MyGameInstance->LoadSlotIndex;
-
-    return GetSaveSlotData(InGameLoadSlotName, InGameLoadSlotIndex);
+    if (!IsValid(Character) || Character->GetWorld() != GetWorld())
+    {
+        return false;
+    }
+    if (GetNetMode() == NM_Standalone)
+    {
+        return true;
+    }
+    const auto* Controller = Cast<APlayerController>(Character->GetController());
+    return GetNetMode() == NM_ListenServer && Controller && Controller->IsLocalPlayerController() &&
+           GetGameInstance() && GetGameInstance()->GetFirstLocalPlayerController() == Controller;
 }
 
-void AMyGameModeBase::SaveInGameProgressData(ULoadScreenSaveGame* SaveObject)
+// 世界和角色在同一检查点共用暂存对象。正式选角保留实际加载的 JSON 或 GVAS 字节供提交时比较。
+ULoadScreenSaveGame* AMyGameModeBase::RetrieveInGameSaveData(TArray<uint8>* OutPreviousBytes) const
 {
-    UMyGameInstance* MyGameInstance = Cast<UMyGameInstance>(GetGameInstance());
-
-    const FString InGameLoadSlotName = MyGameInstance->LoadSlotName;
-    const int32 InGameLoadSlotIndex = MyGameInstance->LoadSlotIndex;
-    MyGameInstance->PlayerStartTag = SaveObject->PlayerStartTag;
-
-    UGameplayStatics::SaveGameToSlot(SaveObject, InGameLoadSlotName, InGameLoadSlotIndex);
+    const auto* Game = Cast<UMyGameInstance>(GetGameInstance());
+    if (OutPreviousBytes)
+    {
+        OutPreviousBytes->Reset();
+    }
+    if (PendingCheckpoint)
+    {
+        return PendingCheckpoint;
+    }
+    if (!Game)
+    {
+        return nullptr;
+    }
+    if (!Game->SelectedCharacterId.IsValid())
+    {
+        return GetSaveSlotData(Game->LoadSlotName, Game->LoadSlotIndex);
+    }
+    TArray<uint8> Bytes;
+    if (!FVerifiedLocalSave::LoadDataFromSlot(Bytes, Game->LoadSlotName, Game->LoadSlotIndex))
+    {
+        return nullptr;
+    }
+    auto* Save = Cast<ULoadScreenSaveGame>(FJsonSaveCodec::Decode(Bytes));
+    if (!Save || Save->SaveSlotStatus != Taken || Save->CharacterId != Game->SelectedCharacterId)
+    {
+        return nullptr;
+    }
+    if (OutPreviousBytes)
+    {
+        *OutPreviousBytes = MoveTemp(Bytes);
+    }
+    return Save;
 }
 
-void AMyGameModeBase::SaveWorldState(UWorld* World, const FString& DestinationMapAssetName) const
+void AMyGameModeBase::SaveInGameProgressData(ULoadScreenSaveGame* SaveObject, const TArray<uint8>& PreviousBytes)
 {
+    if (ExpeditionDeparture::GetExpeditionId(GetWorld()).IsValid())
+    {
+        return;
+    }
+    if (PendingCheckpoint)
+    {
+        // 原生或蓝图角色已更新本次暂存对象，由外层一并发布；不另写一次旧世界快照。
+        return;
+    }
+    UMyGameInstance* MyGameInstance = Cast<UMyGameInstance>(GetGameInstance());
+    if (!MyGameInstance || !SaveObject || MyGameInstance->LoadSlotName.IsEmpty())
+    {
+        return;
+    }
+    if (CommitLocalProgress(*MyGameInstance, *SaveObject, PreviousBytes))
+    {
+        MyGameInstance->PlayerStartTag = SaveObject->PlayerStartTag;
+    }
+    else
+    {
+        UE_LOG(LogMyChannel, Warning, TEXT("Could not persist checkpoint for %s."), *MyGameInstance->LoadSlotName);
+    }
+}
+
+bool AMyGameModeBase::SaveWorldState(UWorld* World, const FString& DestinationMapAssetName,
+                                     APawn* CheckpointOwner, FName CheckpointTag)
+{
+    auto* MyGI = Cast<UMyGameInstance>(GetGameInstance());
+    if (!World || ExpeditionDeparture::GetExpeditionId(World).IsValid() || !MyGI || MyGI->LoadSlotName.IsEmpty() || PendingCheckpoint ||
+        (CheckpointOwner && !CanUseLocalCharacterSlot(CheckpointOwner)))
+    {
+        return false;
+    }
     FString WorldName = World->GetMapName();
     WorldName.RemoveFromStart(World->StreamingLevelsPrefix);
-
-    UMyGameInstance* MyGI = Cast<UMyGameInstance>(GetGameInstance());
-    check(MyGI);
-
-    if (ULoadScreenSaveGame* SaveGame = GetSaveSlotData(MyGI->LoadSlotName, MyGI->LoadSlotIndex))
+    TArray<uint8> PreviousBytes;
+    if (ULoadScreenSaveGame* SaveGame = RetrieveInGameSaveData(&PreviousBytes))
     {
         if (DestinationMapAssetName != FString(""))
         {
@@ -465,10 +708,27 @@ void AMyGameModeBase::SaveWorldState(UWorld* World, const FString& DestinationMa
                 MapToReplace = SavedMap;
             }
         }
-        UGameplayStatics::SaveGameToSlot(SaveGame, MyGI->LoadSlotName, MyGI->LoadSlotIndex);
+        if (CheckpointOwner)
+        {
+            TGuardValue<TObjectPtr<ULoadScreenSaveGame>> Capture(PendingCheckpoint,
+                                                                 TObjectPtr<ULoadScreenSaveGame>(SaveGame));
+            IPlayerInterface::Execute_SaveProgress(CheckpointOwner, CheckpointTag);
+        }
+        if (!CommitLocalProgress(*MyGI, *SaveGame, PreviousBytes))
+        {
+            UE_LOG(LogMyChannel, Warning, TEXT("Could not persist world checkpoint for %s."), *MyGI->LoadSlotName);
+            return false;
+        }
+        if (CheckpointOwner)
+        {
+            MyGI->PlayerStartTag = SaveGame->PlayerStartTag;
+        }
+        return true;
     }
+    return false;
 }
 
+// 先解码角色档，再按地图名和 Actor 名恢复各自的 UE SaveGame 属性归档。
 void AMyGameModeBase::LoadWorldState(UWorld* World) const
 {
     FString WorldName = World->GetMapName();
@@ -477,11 +737,11 @@ void AMyGameModeBase::LoadWorldState(UWorld* World) const
     UMyGameInstance* MyGI = Cast<UMyGameInstance>(GetGameInstance());
     check(MyGI);
 
-    if (UGameplayStatics::DoesSaveGameExist(MyGI->LoadSlotName, MyGI->LoadSlotIndex))
+    if (FVerifiedLocalSave::DoesSaveGameExist(MyGI->LoadSlotName, MyGI->LoadSlotIndex))
     {
 
-        ULoadScreenSaveGame* SaveGame =
-            Cast<ULoadScreenSaveGame>(UGameplayStatics::LoadGameFromSlot(MyGI->LoadSlotName, MyGI->LoadSlotIndex));
+        ULoadScreenSaveGame* SaveGame = Cast<ULoadScreenSaveGame>(
+            FVerifiedLocalSave::LoadGameFromSlot(MyGI->LoadSlotName, MyGI->LoadSlotIndex));
         if (SaveGame == nullptr)
         {
             UE_LOG(LogMyChannel, Error, TEXT("Failed to load slot"));
@@ -680,9 +940,16 @@ bool AMyGameModeBase::TravelPartyThroughPortal(const TSoftObjectPtr<UWorld>& Des
     }
     if (const auto* GI = Cast<UMyGameInstance>(GetGameInstance()); GI && !GI->LoadSlotName.IsEmpty())
     {
-        SaveWorldState(GetWorld(), Destination.ToSoftObjectPath().GetAssetName());
-        if (GetNetMode() == NM_Standalone)
-            Party[0]->SaveProgress_Implementation(ArrivalGroup);
+        APawn* LocalTraveler = GetNetMode() == NM_Standalone ? Party[0] : nullptr;
+        if (!SaveWorldState(GetWorld(), Destination.ToSoftObjectPath().GetAssetName(), LocalTraveler, ArrivalGroup))
+        {
+            for (APlayerCharacter* Character : Party)
+            {
+                Character->GetPlayerState<AMyPlayerState>()->ClearTravelProgress();
+            }
+            OutError = TEXT("未能保存当前检查点，请确认存档可写后重新进入传送点。");
+            return false;
+        }
     }
     bUseSeamlessTravel = true;
     bPartyTravelRequested = true;

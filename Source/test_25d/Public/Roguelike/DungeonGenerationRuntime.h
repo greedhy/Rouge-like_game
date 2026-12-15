@@ -4,6 +4,7 @@
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "Roguelike/DungeonGenerationTypes.h"
+#include "Roguelike/ExpeditionFloorContent.h"
 #include "DungeonGenerationRuntime.generated.h"
 
 class UDungeonGenerationProfile;
@@ -36,6 +37,13 @@ struct FDungeonGenerationManifest
     float RoomSpacing = 2400.f;
     UPROPERTY(BlueprintReadOnly)
     int32 ExpectedPlayers = 1;
+    UPROPERTY(BlueprintReadOnly)
+    int32 ExpeditionFloor = 0;
+    UPROPERTY(BlueprintReadOnly)
+    FExpeditionFloorContent Content;
+    /** 几何布局不变，事件指派和目标列表另行参与全队的装配校验。 */
+    UPROPERTY()
+    FExpeditionFloorEvent FloorEvent;
 };
 
 /** Authority-owned assembly host. Place exactly once at the persistent entrance origin. */
@@ -54,6 +62,9 @@ public:
     virtual void EndPlay(EEndPlayReason::Type Reason) override;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Dungeon")
     TObjectPtr<UDungeonGenerationProfile> Profile;
+    /** 装配时已解析的本层遭遇 DA，各端导演读取同一选择。为空时使用地图摆放的遭遇配置。 */
+    UPROPERTY(Transient)
+    TObjectPtr<UDungeonRunProfile> EncounterOverride;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Dungeon")
     int32 Seed = 42;
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Dungeon", meta = (ClampMin = "1", ClampMax = "2"))
@@ -98,6 +109,14 @@ private:
     // 清单复制到客户端后尝试启动本地装配。
     UFUNCTION()
     void OnRep_Manifest();
+    /** 权威端生成前冻结楼层设置。读取旧快照或已同意的目的地时以已存值为准。 */
+    bool SelectFloorContent(FString& Error);
+    /** 服务器生成与客户端校验使用同一配方，同一世界最多创建一个本地布局副本。 */
+    bool ResolveFloorContent(FString& Error);
+    /** 远征摘要同时绑定楼层、资产路径与固定数量，旧清单沿用原有摘要算法。 */
+    FString ComputeLayoutDigest() const;
+    // 仅在开门前核对已上报的控制器与当前连接，人数变化才更新复制计数。
+    void RefreshReadyMembers();
     // 验证布局与摘要，创建门禁并请求房间流式加载；生成编号阻止重复装配。
     void StartLocalAssembly();
     // 封闭未连接出口，并在入口连接处建立等待全员就绪的安全门。
@@ -121,6 +140,7 @@ private:
     UPROPERTY(Transient)
     TObjectPtr<UStaticMeshComponent> SafetyGate;
     FGuid AssembledGeneration;
+    bool bResolvedContent = false;
     FDungeonReadyBarrier Barrier;
     double StartedAt = 0;
     double GenerationMilliseconds = 0;

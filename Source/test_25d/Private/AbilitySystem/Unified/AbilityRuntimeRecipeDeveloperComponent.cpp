@@ -1,5 +1,6 @@
 // 调用链：可信 ID RPC -> BeginPreview/ApplyEdit/EndPreview -> 生产配方组件及原 ASC。
 #include "AbilitySystem/Unified/AbilityRuntimeRecipeDeveloperComponent.h"
+#include "Roguelike/DungeonRunDirector.h"
 #include "AbilitySystem/Unified/AbilityGraphDefinition.h"
 #include "AbilitySystem/Unified/AbilityGraphInstance.h"
 #include "AbilitySystem/Unified/AbilityGraphWorldSubsystem.h"
@@ -139,7 +140,7 @@ bool UAbilityRuntimeRecipeDeveloperComponent::BeginPreview(FName Id, FString& Er
     }
     for (const auto& Spec : ASC->GetActivatableAbilities())
     {
-        if (Spec.DynamicAbilityTags.HasTagExact(Slot))
+        if (Spec.GetDynamicSpecSourceTags().HasTagExact(Slot))
         {
             return Reject(TEXT("Developer input slot already belongs to another grant; no slot was overwritten."),
                           Error);
@@ -170,8 +171,8 @@ bool UAbilityRuntimeRecipeDeveloperComponent::BeginPreview(FName Id, FString& Er
     DeveloperState.AbilityTag = Tag;
     // GiveAbility 不激活技能；动作/目标/费用仍由该 Spec 的原前端收到真实输入后执行。
     FGameplayAbilitySpec Spec(Definition->Base.AbilityClass, 1, INDEX_NONE, this);
-    Spec.DynamicAbilityTags.AddTag(Slot);
-    Spec.DynamicAbilityTags.AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
+    Spec.GetDynamicSpecSourceTags().AddTag(Slot);
+    Spec.GetDynamicSpecSourceTags().AddTag(FMyGameplayTags::Get().Abilities_Status_Equipped);
     const auto Handle = ASC->GiveAbility(Spec);
     if (!Handle.IsValid())
     {
@@ -546,7 +547,7 @@ bool UAbilityRuntimeRecipeDeveloperComponent::IsPreviewFrontendIdle() const
     const FGameplayAbilitySpec* OwnedSpec = nullptr;
     for (const auto& Spec : ASC->GetActivatableAbilities())
     {
-        if (!Spec.DynamicAbilityTags.HasTagExact(Slot))
+        if (!Spec.GetDynamicSpecSourceTags().HasTagExact(Slot))
         {
             continue;
         }
@@ -996,6 +997,12 @@ bool UAbilityRuntimeRecipeDeveloperComponent::CheckAuthority(bool bRequireMage, 
         World->GetNetMode() == NM_Client)
     {
         Error = TEXT("Developer recipe changes require this player's live authoritative PlayerState.");
+        return false;
+    }
+    // 预览中的临时技能会阻止采集安全点。拒绝新试装，仍允许 EndPreview / AbandonPreview 释放临时能力。
+    if (bRequireMage && ADungeonRunDirector::AreExpeditionActionsPaused(World))
+    {
+        Error = TEXT("远征保存尚未完成，请先结束试装并重试保存。");
         return false;
     }
     if (bRequireMage && State->Profession != EPlayerProfession::Mage && !HasUnselectedMageAvatar(*State))

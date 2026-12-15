@@ -1,3 +1,4 @@
+// 调用链：导演确认局内事务 → 个人金币账本 → 清场入账、商店支付和刻印重抽。
 #include "Roguelike/DungeonRunEconomy.h"
 #include "AbilitySystem/MyAttributeSet.h"
 #include "AbilitySystemComponent.h"
@@ -26,6 +27,65 @@ UWorld* UDungeonRunEconomy::GetWorld() const
     if (UWorld* World = Cast<UWorld>(GetOuter()))
         return World;
     return GetOuter()->GetWorld();
+}
+
+bool UDungeonRunEconomy::HasBossTrophy(int32 PlayerId, int32 Floor) const
+{
+    const auto* Account = Accounts.Find(PlayerId);
+    const FName Key = Floor == 1 ? TEXT("Floor1") : TEXT("Floor2");
+    return Account && Account->BossTrophies.Contains(Key);
+}
+
+bool UDungeonRunEconomy::ClaimBossTrophy(int32 PlayerId, int32 Floor, UBackpackComponent* Backpack,
+                                         FPrimaryAssetId Item)
+{
+    if (!CanMutate() || (Floor != 1 && Floor != 2) || !IsBackpackOwner(PlayerId, Backpack) ||
+        !Backpack->ItemDefinitions || !Backpack->ItemDefinitions->FindDefinition(Item) || HasBossTrophy(PlayerId, Floor))
+    {
+        return false;
+    }
+    TGuardValue<bool> Guard(bBusy, true);
+    const FName Key = Floor == 1 ? TEXT("Floor1") : TEXT("Floor2");
+    auto& Account = Accounts.FindOrAdd(PlayerId);
+    Account.BossTrophies.Add(Key, Item);
+    const auto Delivery = Backpack->TryAddItem(Item, 1);
+    if (Delivery.AcceptedQuantity != 1)
+    {
+        const auto* Def = Backpack->ItemDefinitions->FindDefinition(Item);
+        if (Delivery.RemainingQuantity != 1 || !Def || Def->bRandomizedEquipment ||
+            (Def->bEquippable && (Def->bStackable || Def->MaxStack != 1)))
+        {
+            Account.BossTrophies.Remove(Key);
+            return false;
+        }
+        Account.DeferredTrophyFloors.Add(Key);
+    }
+    return true;
+}
+
+bool UDungeonRunEconomy::IsBossTrophyDeferred(int32 PlayerId, int32 Floor) const
+{
+    const auto* Account = Accounts.Find(PlayerId);
+    return Account && Account->DeferredTrophyFloors.Contains(Floor == 1 ? TEXT("Floor1") : TEXT("Floor2"));
+}
+
+TArray<FPrimaryAssetId> UDungeonRunEconomy::GetDeferredTrophies(int32 PlayerId) const
+{
+    TArray<FPrimaryAssetId> Result;
+    if (const auto* Account = Accounts.Find(PlayerId))
+    {
+        for (const FName Floor : { FName(TEXT("Floor1")), FName(TEXT("Floor2")) })
+        {
+            if (Account->DeferredTrophyFloors.Contains(Floor))
+            {
+                if (const auto* Item = Account->BossTrophies.Find(Floor))
+                {
+                    Result.Add(*Item);
+                }
+            }
+        }
+    }
+    return Result;
 }
 
 bool UDungeonRunEconomy::HasAuthority() const
@@ -78,6 +138,24 @@ int32 UDungeonRunEconomy::GetBalance(int32 PlayerId) const
 {
     const FAccount* Account = Accounts.Find(PlayerId);
     return Account ? Account->Balance : 0;
+}
+
+bool UDungeonRunEconomy::SpendAugmentReroll(FGuid RunId, const AMyPlayerState& State, int32 Price)
+{
+    const int32 PlayerId = State.GetPlayerId();
+    if (!CanMutate() || RunId != CurrentRunId || !IsPlayerOwner(PlayerId, &State) || Price <= 0)
+    {
+        return false;
+    }
+    auto* Account = Accounts.Find(PlayerId);
+    if (!Account || Account->bAugmentRerolled || Account->Balance < Price)
+    {
+        return false;
+    }
+    // 扣费与一次性收据在同一笔无回调的账本操作中提交。
+    Account->Balance -= Price;
+    Account->bAugmentRerolled = true;
+    return true;
 }
 
 FDungeonTransactionResult UDungeonRunEconomy::ClaimChest(int32 PlayerId, FName RewardId, UBackpackComponent* Backpack,

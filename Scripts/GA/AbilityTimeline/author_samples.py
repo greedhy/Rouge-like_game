@@ -58,6 +58,7 @@ for family, action in [('Sword_Shield', 'Attack1'), ('Sword_Shield', 'Block'), (
             phases.append(phase)
             start = end
         timeline.set_editor_property('phases', phases)
+        timeline.set_editor_property('preview_montage', montage)
         assert u.EditorAssetLibrary.save_loaded_asset(timeline, False)
     assert isinstance(timeline, u.AbilityTimelineDefinition)
     disk = root / ('Content' + cfg_path.removeprefix('/Game') + '.uasset')

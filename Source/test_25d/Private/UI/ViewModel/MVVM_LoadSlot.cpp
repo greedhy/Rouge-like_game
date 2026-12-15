@@ -1,11 +1,22 @@
 // 调用链：加载界面读取槽位 → 同步 ViewModel 字段 → WidgetSwitcher 显示对应页面。
 
 #include "UI/ViewModel/MVVM_LoadSlot.h"
+#include "Roguelike/ExpeditionEntryStatus.h"
 
+// 槽位复用时先清上次提示。地图名仍供地图旅行和创建存档使用，不承载任何界面文案。
 void UMVVM_LoadSlot::ApplySaveData(const ULoadScreenSaveGame* Save)
 {
     bUnreadable = Save == nullptr;
     SlotStatus = Save ? Save->SaveSlotStatus.GetValue() : Taken;
+    ExpeditionLabel.Reset();
+    if (Save && SlotStatus == Taken)
+    {
+        ExpeditionLabel = FExpeditionEntryStatus::Read(*Save).SlotLabel();
+    }
+    else if (!Save)
+    {
+        ExpeditionLabel = TEXT("请保留原档");
+    }
     SetPlayerName(Save ? Save->PlayerName : NSLOCTEXT("LoadScreen", "UnreadableSave", "存档无法读取").ToString());
     SetMapName(Save ? Save->MapName : FString());
     PlayerStartTag = Save ? Save->PlayerStartTag : NAME_None;

@@ -18,7 +18,7 @@ public:
     /** 只接受已完成等级/装备解析的一次发射结果；冻结实际class、追踪开关、加速度和数量/散布。 */
     static UAbilityNativeProjectileParameterFrame* Create(UObject* Outer, FGuid Root, const FAbilitySourceToken& Source,
                                                           const FAbilityActorProjectileSettings& Launch, int32 Count,
-                                                          FString& Error);
+                                                          FString& Error, EAbilityElement BoltVisual = EAbilityElement::Original);
     /** 已冻结的原生飞行/接触合同；本引用不允许后继改写参数帧。 */
     const FAbilityDeliverySettings& GetDeliverySettings() const;
     /** 等级限制和装备追加后的最终数量，后继不得再次按等级裁剪。 */
@@ -59,6 +59,10 @@ public:
 
 namespace AbilityNativeProjectileParameters
 {
+    /** 正式主弹道的稳定身份。额外投射物片段不会被安全房的传播改装一并替换。 */
+    inline const FGuid PrimaryDeliveryNodeId(0xBB6D8D22, 0x59CB4786, 0xBA61FBC4, 0x89554ADC);
+    /** 主伤害节点的稳定身份，供外部来源准确附着到正式火球图的同一个结算点。 */
+    inline const FGuid PrimaryDamageNodeId(0x1E47CD6F, 0x1CA94D62, 0xA71A7AC3, 0x279D82FA);
     /** 准备 -> Scatter -> DeliveryAwait -> ResolveImpact -> InputDamage，不封装另一完整GA。 */
     TEST_25D_API UAbilityGraphDefinition* Build(UObject* Outer, const FAbilityActorProjectileSettings& Settings);
     TEST_25D_API void Register(FAbilityNodeRegistry& Registry);

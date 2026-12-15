@@ -41,6 +41,8 @@ UWorkshopMistLift::UWorkshopMistLift()
     ManaCost = 14.f;
     Cooldown = 6.f;
     SpellName = NSLOCTEXT("SkillCards", "MistLift", "升潮化雾");
+    SpellUsage = NSLOCTEXT("SkillCards", "MistLiftUsage",
+                           "先用水纹浅滩制造水地，再指向附近按技能键升成雾云；只转换自己铺设的水地。");
     SpellSummary = NSLOCTEXT("SkillCards", "MistLiftSummary", "将附近自有潮地升成雾云，接触雾体的敌人受到水状态。");
     ConfigureWorkshopCloudConversion(*Graph, ETerrainSurfaceType::Water, ETerrainSurfaceType::MistCloud);
 }
@@ -53,6 +55,8 @@ UWorkshopMistCondense::UWorkshopMistCondense()
     ManaCost = 11.f;
     Cooldown = 5.f;
     SpellName = NSLOCTEXT("SkillCards", "MistCondense", "雾凝清池");
+    SpellUsage = NSLOCTEXT("SkillCards", "MistCondenseUsage",
+                           "先用升潮化雾制造自有雾云，再指向附近按技能键凝成水地，保留原范围和剩余时间。");
     SpellSummary = NSLOCTEXT("SkillCards", "MistCondenseSummary", "把附近自有雾云凝成潮地，保留原范围和剩余寿命。");
     ConfigureWorkshopCloudConversion(*Graph, ETerrainSurfaceType::MistCloud, ETerrainSurfaceType::Water);
 }
@@ -65,6 +69,8 @@ UWorkshopStormMist::UWorkshopStormMist()
     ManaCost = 16.f;
     Cooldown = 7.f;
     SpellName = NSLOCTEXT("SkillCards", "StormMist", "雷雾环生");
+    SpellUsage = NSLOCTEXT("SkillCards", "StormMistUsage",
+                           "先用升潮化雾制造自有雾云，再指向附近按技能键通电；接触云体的敌人受到雷状态。");
     SpellSummary = NSLOCTEXT("SkillCards", "StormMistSummary", "把附近自有雾云通电，对接触雾体的敌人施加雷状态。");
     ConfigureWorkshopCloudConversion(*Graph, ETerrainSurfaceType::MistCloud, ETerrainSurfaceType::ConductiveCloud);
 }
@@ -77,6 +83,8 @@ UWorkshopMistDispel::UWorkshopMistDispel()
     ManaCost = 10.f;
     Cooldown = 5.f;
     SpellName = NSLOCTEXT("SkillCards", "MistDispel", "旋风驱雾");
+    SpellUsage = NSLOCTEXT("SkillCards", "MistDispelUsage",
+                           "指向自有雾云或雷云附近按技能键，清除最近的最多两块云体，同处地表会保留。");
     SpellSummary = NSLOCTEXT("SkillCards", "MistDispelSummary", "清除附近最近的至多两块自有临时云，保留同处的地表。");
 
     const auto& Initializer = FObjectInitializer::Get();

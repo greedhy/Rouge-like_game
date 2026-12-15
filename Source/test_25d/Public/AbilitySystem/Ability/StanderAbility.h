@@ -17,6 +17,11 @@ public:
 
     UPROPERTY(EditDefaultsOnly, BlueprintReadOnly, Category = "Animation")
     TObjectPtr<UAbilityTimelineDefinition> Timeline;
+
+#if WITH_EDITOR
+    /** 制作目录按角色实际配置列出此入口的起手、连段及格挡反击动画。 */
+    void GetAuthoringMontages(const UStanderCombatConfig& Settings, TArray<UAnimMontage*>& Out) const;
+#endif
     /** 当前普通攻击的共享时间轴，其它动作继续使用各自的原前端。 */
     UAbilityTask_RunTimeline* GetComboTimelineTask() const
     {
@@ -70,6 +75,8 @@ protected:
     FGameplayTag CooldownIdentity;
 
 private:
+    /** 使用已校验的角色配置选择动作。连段索引由该角色的 ComboComponent 提供。 */
+    FSwordStrike OpeningStrike(const UStanderCombatConfig& Settings, int32 ComboIndex) const;
     // 从当前 Avatar 的角色配置读取对应剑盾数据资产。
     const UStanderCombatConfig* Config(const FGameplayAbilityActorInfo*) const;
     // 根据当前攻击模式读取法力消耗。

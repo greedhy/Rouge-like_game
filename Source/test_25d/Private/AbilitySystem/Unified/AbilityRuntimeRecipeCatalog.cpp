@@ -260,35 +260,36 @@ bool AbilityRuntimeRecipeCatalog::CollectBaseDefinitions(UObject* Outer, const U
     {
         return false;
     }
-    // 原生实用法术只进入工作台目录，正常技能树和存档目录继续由原资产管理。
+    // 已登记的原生法术由正式目录提供；旧目录缺项时仍可在工作台使用默认图，避免重复身份。
     FAbilityNodeRegistry Registry;
     Registry.RegisterBuiltins();
-    for (UClass* TrialClass : {UWorkshopArcaneBarrier::StaticClass(), UWorkshopStasisField::StaticClass(),
-                              UWorkshopSoakingRain::StaticClass(), UWorkshopCinderBlast::StaticClass(),
-                              UWorkshopThunderImpact::StaticClass(), UWorkshopCrystalBurst::StaticClass(),
-                              UWorkshopVenomMire::StaticClass(), UWorkshopMireIgnition::StaticClass(),
-                              UWorkshopFrostSurge::StaticClass(), UWorkshopWetArc::StaticClass(),
-                              UWorkshopTerrainDispel::StaticClass(), UWorkshopGaleSweep::StaticClass(),
-                              UWorkshopIceShatter::StaticClass(), UWorkshopEmberDetonation::StaticClass(),
-                              UWorkshopTidalMend::StaticClass(), UWorkshopFrostAegis::StaticClass(),
-                              UWorkshopLavaFreeze::StaticClass(), UWorkshopFrostCorrode::StaticClass(),
-                              UWorkshopSteamCondensation::StaticClass(), UWorkshopConductiveRecharge::StaticClass(),
-                              UWorkshopThunderMarkBurst::StaticClass(), UWorkshopFrostShower::StaticClass(),
-                              UWorkshopWaterShallows::StaticClass(), UWorkshopWaterFreeze::StaticClass(),
-                              UWorkshopWaterElectrify::StaticClass(), UWorkshopFrostHarvest::StaticClass(),
-                              UWorkshopBogHarvest::StaticClass(), UWorkshopTidalPhases::StaticClass(),
-                              UWorkshopEmberRush::StaticClass(), UWorkshopMistLift::StaticClass(),
-                              UWorkshopMistCondense::StaticClass(), UWorkshopStormMist::StaticClass(),
-                              UWorkshopMistDispel::StaticClass(), UWorkshopStormCatalyst::StaticClass(),
-                              UWorkshopFrostCatalyst::StaticClass(), UWorkshopEmberRupture::StaticClass(),
-                              UWorkshopConductiveRelay::StaticClass()})
+    for (UClass* TrialClass : {UWorkshopArcaneBarrier::StaticClass(),     UWorkshopStasisField::StaticClass(),
+                               UWorkshopSoakingRain::StaticClass(),       UWorkshopCinderBlast::StaticClass(),
+                               UWorkshopThunderImpact::StaticClass(),     UWorkshopCrystalBurst::StaticClass(),
+                               UWorkshopVenomMire::StaticClass(),         UWorkshopMireIgnition::StaticClass(),
+                               UWorkshopFrostSurge::StaticClass(),        UWorkshopWetArc::StaticClass(),
+                               UWorkshopTerrainDispel::StaticClass(),     UWorkshopGaleSweep::StaticClass(),
+                               UWorkshopIceShatter::StaticClass(),        UWorkshopEmberDetonation::StaticClass(),
+                               UWorkshopTidalMend::StaticClass(),         UWorkshopFrostAegis::StaticClass(),
+                               UWorkshopLavaFreeze::StaticClass(),        UWorkshopFrostCorrode::StaticClass(),
+                               UWorkshopSteamCondensation::StaticClass(), UWorkshopConductiveRecharge::StaticClass(),
+                               UWorkshopThunderMarkBurst::StaticClass(),  UWorkshopFrostShower::StaticClass(),
+                               UWorkshopWaterShallows::StaticClass(),     UWorkshopWaterFreeze::StaticClass(),
+                               UWorkshopWaterElectrify::StaticClass(),    UWorkshopFrostHarvest::StaticClass(),
+                               UWorkshopBogHarvest::StaticClass(),        UWorkshopTidalPhases::StaticClass(),
+                               UWorkshopEmberRush::StaticClass(),         UWorkshopMistLift::StaticClass(),
+                               UWorkshopMistCondense::StaticClass(),      UWorkshopStormMist::StaticClass(),
+                               UWorkshopMistDispel::StaticClass(),        UWorkshopStormCatalyst::StaticClass(),
+                               UWorkshopFrostCatalyst::StaticClass(),     UWorkshopEmberRupture::StaticClass(),
+                               UWorkshopConductiveRelay::StaticClass()})
     {
         const auto* Trial = TrialClass->GetDefaultObject<UWorkshopUtilityAbility>();
         const FGameplayTag TrialTag = Trial->GetAssetTags().First();
-        if (Out.ContainsByPredicate([TrialTag](const FAbilityRuntimeBaseDefinition& Entry)
-            {
-                return Entry.AbilityTag == TrialTag;
-            }))
+        if (Out.ContainsByPredicate(
+                [TrialTag](const FAbilityRuntimeBaseDefinition& Entry)
+                {
+                    return Entry.AbilityTag == TrialTag;
+                }))
         {
             continue;
         }
